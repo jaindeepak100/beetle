@@ -1,20 +1,18 @@
-# Beetle — Open-Source Website Integrity Engine (Rust)
+# Beetle — Open-Source Website Integrity Engine
 
-**Beetle** is an open-source (MIT), **5.5 MB single-binary Rust Website Integrity Engine** that detects structural, factual, numerical, and cross-page inconsistencies across an entire website in **milliseconds**.
+**Beetle** is an open-source (MIT) **Website Integrity Engine** that verifies whether your website remains internally consistent as a complete system — in milliseconds.
 
-Most QA tools test one page at a time or drown CI in noisy 0–100 Lighthouse scores and 4,000 duplicate log lines. Beetle answers the missing system-level question:
+Most QA tools inspect one page at a time or flood CI with noisy 0–100 scores and thousands of duplicate log lines. Beetle models your entire site as a **SiteGraph** and catches structural, factual, numerical, and cross-page contradictions before you deploy.
 
-> **Does the website remain internally consistent as a complete system?**
+## What Beetle Does
 
-## Benchmark & Backtest Proof
+- **Cross-Route Factual & Numerical Consistency:** Detects when the same entity (product, price, profile, spec, valuation) shows conflicting values on different pages — while its **Fact Comparability Engine** respects scopes (`region`, `season`, `currency`), explicit unit conversions, and temporal validity so different contexts never trigger false positives.
+- **Template-Clustered Root-Cause Reporting:** Collapses 1,000 repeated page errors into **1 actionable template root cause** (e.g., `tmpl:products/:slug — 1,000 nodes affected`) with plain-English **What is wrong**, **What it can hurt**, **Sample routes**, and **How to fix**.
+- **Pre-Deploy Static & Live Checks:** Runs natively against local build directories (`dist/`, `.next/`, `public/`) or live URLs — catching broken internal links, duplicate HTML IDs, Google Search Console Rich Result criticals & warnings, missing JSON-LD `@id` brand identity, homepage soft-404s, unstyled shared chrome, SSR empty states, and accessibility landmark/label defects.
+- **Deterministic CI Gates & Coding-Agent Output:** Zero-flake 6-state baseline diff (`new`, `persisting`, `resolved`, `changed`, `suppressed`, `reappeared`) with explicit deployment policies, human Markdown, full `--json`, GitHub Code Scanning `--sarif`, and a compact token-efficient `--agent` fix manifest.
+- **Fast, Local-First & Private:** Single `5.5 MB` native binary (scans 1,200+ pages in ~220ms), zero runtime dependencies, zero telemetry, SSRF-hardened live fetching, and 100% MIT licensed.
 
-- **Speed:** Scans **1,200 static HTML pages** (parallel streaming via `rayon` + `scraper`, native broken-link + HTML duplicate-ID + GSC Rich Results + A11y + SiteGraph Comparability) in **~223ms** (~324ms with an external domain plugin).
-- **Zero-Dependency Native Binary:** `5.5 MB` single executable — zero `node_modules`, zero telemetry, zero cloud credits.
-- **Historical Backtest:** Independently caught **6/6 (100%)** static-build historical production bugs from a real 1,200-page site's git history (GSC schema rejections, cross-route valuation drift, retired-entity leaks, unstyled shared chrome, ghost-town SSR empty states, intra-page math contradictions) in **153–170ms per build**.
-
-## Example Output (Template-Clustered Root Causes)
-
-Instead of flooding CI with 1,000 repeated errors, Beetle clusters failures by **Category → (Rule, Template)** and explains **What is wrong**, **What it can hurt**, and **How to fix**:
+## Example Output
 
 ```markdown
 # Beetle Website Integrity Report — https://shop.example.com [FAIL]
@@ -39,12 +37,12 @@ Instead of flooding CI with 1,000 repeated errors, Beetle clusters failures by *
   - **How to fix:** Add required `Event` properties (`location`, `startDate`) to the JSON-LD block.
 ```
 
-> **Zero False Positives Across Scopes:** If `/pricing` shows `199 USD` (`{ region: "US" }`) and `/eu/pricing` shows `189 EUR` (`{ region: "EU" }`), Beetle's Fact Comparability Engine classifies them as `NOT_COMPARABLE` — never a false contradiction.
+> **Scoped Comparability (Zero False Positives):** If `/pricing` shows `199 USD` (`{ region: "US" }`) and `/eu/pricing` shows `189 EUR` (`{ region: "EU" }`), Beetle classifies them as `NOT_COMPARABLE` — never a false contradiction.
 
 ## Quickstart
 
 ```bash
-# Build native Rust binary
+# Build native binary
 cargo build --release
 
 # Initialize beetle.toml
@@ -53,18 +51,18 @@ cargo build --release
 # Run pre-deploy integrity gate
 ./target/release/beetle gate ./public --base-url https://example.com
 
-# Output formats: Human Markdown (default), full JSON, GitHub SARIF, or compact AI-agent fix manifest
+# Output formats: Markdown (default), compact AI-agent manifest, GitHub SARIF, or full JSON
 ./target/release/beetle gate ./public --agent
 ./target/release/beetle gate ./public --sarif > beetle.sarif
 ./target/release/beetle explain cross_route_fact_contradiction ./public
 ./target/release/beetle graph ./public --entity product:pro-plan
 ```
 
-## Universal Plugin Protocol (`beetle.toml`)
+## Extensibility (`beetle.toml`)
 
-1. **Zero-code declarative facts** in `beetle.toml` (`[[declarative_facts]]` with CSS selector, path regex, predicate, unit, and generic `scope`).
-2. **Any-language custom plugins** via stdin/stdout JSON (`plugins = ["node .beetle/plugin.mjs"]` or `["python3 .beetle/plugin.py"]`).
-3. **LibreCrawl JSON ingestion** (`beetle live --url ... --librecrawl-json crawl.json`).
+1. **Declarative Facts (Zero Code):** Define CSS selectors, path regexes, units, and scopes directly in `beetle.toml` (`[[declarative_facts]]`).
+2. **Universal Plugins:** Plug in custom extractors or checkers in any language (Node, Python, Go, Bash) via stdin/stdout JSON (`plugins = ["node .beetle/plugin.mjs"]`).
+3. **External Crawl Ingestion:** Ingest live crawl exports such as LibreCrawl JSON (`beetle live --url ... --librecrawl-json crawl.json`).
 
 ## License
 
