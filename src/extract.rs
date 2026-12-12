@@ -1,14 +1,14 @@
-use crate::config::BeetleConfig;
+use crate::config::{BeetleConfig, DeclarativeFactRule};
 use crate::ingest::PagePayload;
 use crate::ir::{
-    stable_hash, EntityNode, FactNode, GraphContribution, ObservationNode, RouteNode, TemplateNode,
-    TextFlags,
+    normalize_route_path, stable_hash, EntityNode, FactNode, GraphContribution, ObservationNode,
+    RouteNode, TemplateNode, TextFlags,
 };
 use chrono::Utc;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use scraper::{Html, Selector};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 static SEL_TITLE: Lazy<Selector> = Lazy::new(|| Selector::parse("title").unwrap());
 static SEL_META_DESC: Lazy<Selector> =
@@ -19,6 +19,7 @@ static SEL_CANONICAL: Lazy<Selector> =
     Lazy::new(|| Selector::parse("link[rel=\"canonical\"]").unwrap());
 static SEL_STYLESHEET: Lazy<Selector> =
     Lazy::new(|| Selector::parse("link[rel=\"stylesheet\"]").unwrap());
+static SEL_SCRIPT_SRC: Lazy<Selector> = Lazy::new(|| Selector::parse("script[src]").unwrap());
 static SEL_STYLE: Lazy<Selector> = Lazy::new(|| Selector::parse("style").unwrap());
 static SEL_H1: Lazy<Selector> = Lazy::new(|| Selector::parse("h1").unwrap());
 static SEL_HEADINGS: Lazy<Selector> =
@@ -40,43 +41,383 @@ static SEL_FORM_CTRL: Lazy<Selector> =
     Lazy::new(|| Selector::parse("input, select, textarea").unwrap());
 static SEL_ARIA_BTN: Lazy<Selector> =
     Lazy::new(|| Selector::parse("button[aria-label], a[aria-label]").unwrap());
+static SEL_SKELETON: Lazy<Selector> =
+    Lazy::new(|| Selector::parse("body > header, body > nav, body > main, body > footer, main > section, main > article, main > aside, main > table, main > form").unwrap());
 
 static RE_TAG_STRIP: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]+>").unwrap());
-static RE_SCRIPT_STYLE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>").unwrap());
+static RE_SCRIPT_STYLE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?is)<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>").unwrap()
+});
 static RE_WS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
 static RE_EMPTY_COUNT: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r">\s+(?:players|items|results|products)\s*<").unwrap());
-static RE_MUSTACHE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\{\{\s*[a-zA-Z0-9_.]+\s*\}\}").unwrap());
+    Lazy::new(|| Regex::new(r">\s+(?:items|results|products|entries|records)\s*<").unwrap());
+static RE_MUSTACHE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\{\{\s*[a-zA-Z0-9_.]+\s*\}\}").unwrap());
 static RE_NAN: Lazy<Regex> = Lazy::new(|| Regex::new(r">\s*NaN\s*<").unwrap());
 static RE_UNDEF: Lazy<Regex> = Lazy::new(|| Regex::new(r">\s*undefined\s*<").unwrap());
 static RE_NULL: Lazy<Regex> = Lazy::new(|| Regex::new(r">\s*null\s*<").unwrap());
 static RE_BROKEN_STYLE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"style=\\""#).unwrap());
-static RE_BROKEN_ORDINAL: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\b\d*(?:11st|12nd|13rd|[04-9](?:st|nd|rd)|[02-9](?:1th|2th|3th))\b").unwrap());
+static RE_BROKEN_ORDINAL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\b\d*(?:11st|12nd|13rd|[04-9](?:st|nd|rd)|[02-9](?:1th|2th|3th))\b").unwrap()
+});
 static RE_CURRENCY_SIGN: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?:₹|\$|€|£)-\d+(?:\.\d+)?").unwrap());
-static RE_GRAMMAR: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\b1\s+(?:matches|wickets|items|products|results|reviews)\b").unwrap());
+static RE_GRAMMAR: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b1\s+(?:items|products|results|reviews|entries|posts)\b").unwrap()
+});
 static RE_HEX_COLOR: Lazy<Regex> = Lazy::new(|| Regex::new(r"#[0-9a-fA-F]{6}\b").unwrap());
-static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b\d+\.\d\b").unwrap());
+static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b\d+\.\d{1,2}\b").unwrap());
 static RE_NUM: Lazy<Regex> = Lazy::new(|| Regex::new(r"-?\d+(?:\.\d+)?").unwrap());
 
-fn detect_template_id(path: &str) -> String {
+/// Precompiled declarative fact extraction rule (compiled once before Rayon `par_iter`).
+pub struct CompiledDeclarativeRule {
+    pub rule: DeclarativeFactRule,
+    pub path_regex: Option<Regex>,
+    pub entity_selector: Option<Selector>,
+    pub value_selector: Option<Selector>,
+}
+
+pub fn compile_declarative_rules(config: &BeetleConfig) -> Vec<CompiledDeclarativeRule> {
+    config
+        .declarative_facts
+        .iter()
+        .map(|rule| CompiledDeclarativeRule {
+            path_regex: rule
+                .entity_from_path
+                .as_deref()
+                .and_then(|p| Regex::new(p).ok()),
+            entity_selector: rule
+                .entity_selector
+                .as_deref()
+                .and_then(|s| Selector::parse(s).ok()),
+            value_selector: Selector::parse(&rule.value_selector).ok(),
+            rule: rule.clone(),
+        })
+        .collect()
+}
+
+/// True URL-pattern + DOM structural skeleton template clustering.
+/// Preserves multi-level route depth (e.g. `/docs/api/:slug` vs `/docs/:slug`)
+/// and records a deterministic DOM landmark skeleton hash.
+fn detect_template(path: &str, doc: &Html) -> (String, String) {
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if segs.is_empty() {
-        "tmpl:home".to_string()
-    } else if segs.len() == 1 {
-        format!("tmpl:{}", segs[0])
+    let url_pattern = match segs.len() {
+        0 => "tmpl:home".to_string(),
+        1 => format!("tmpl:{}", segs[0]),
+        2 => format!("tmpl:{}/:slug", segs[0]),
+        3 => format!("tmpl:{}/{}/:slug", segs[0], segs[1]),
+        _ => format!("tmpl:{}/{}/:depth{}", segs[0], segs[1], segs.len()),
+    };
+
+    let skeleton_tags: Vec<&str> = doc
+        .select(&SEL_SKELETON)
+        .take(24)
+        .map(|el| el.value().name())
+        .collect();
+    let skeleton_raw = if skeleton_tags.is_empty() {
+        "minimal".to_string()
     } else {
-        format!("tmpl:{}/:slug", segs[0])
+        skeleton_tags.join(">")
+    };
+    let structural_signature = format!("{}#{}", url_pattern, &stable_hash(&skeleton_raw)[..8]);
+    (url_pattern, structural_signature)
+}
+
+fn slugify(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_dash = false;
+    for ch in input.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+fn json_str(val: &serde_json::Value, key: &str) -> Option<String> {
+    val.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn json_num(val: &serde_json::Value, key: &str) -> Option<f64> {
+    let v = val.get(key)?;
+    if let Some(n) = v.as_f64() {
+        return Some(n);
+    }
+    if let Some(s) = v.as_str() {
+        let cleaned = s.replace(',', "");
+        return cleaned.trim().parse::<f64>().ok();
+    }
+    None
+}
+
+fn json_types(block: &serde_json::Value) -> Vec<String> {
+    match block.get("@type") {
+        Some(serde_json::Value::String(s)) => vec![s.clone()],
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
-/// Streaming single-page DOM extractor:
-/// Parses one HTML document, extracts all structural, SEO, GSC, a11y, link, and declarative facts,
-/// and immediately drops the DOM when returning `GraphContribution`.
+/// Zero-config SiteGraph auto-hydration from standard Schema.org JSON-LD blocks.
+/// Emits Entity, Fact, and Observation nodes automatically so Day-1 scans index entities and catch
+/// cross-route contradictions without requiring manual `[[declarative_facts]]` selectors.
+fn hydrate_json_ld_facts(
+    blocks: &[serde_json::Value],
+    page: &PagePayload,
+    now: &str,
+    contrib: &mut GraphContribution,
+) {
+    let mut push_fact = |entity_type: &str,
+                         slug: &str,
+                         display_name: &str,
+                         predicate: &str,
+                         value: serde_json::Value,
+                         datatype: &str,
+                         unit: Option<String>| {
+        if slug.is_empty() {
+            return;
+        }
+        let entity_id = format!("{entity_type}:{slug}");
+        let obs_id = format!(
+            "obs:{}",
+            stable_hash(&format!(
+                "{}:{}:{}:{}",
+                page.route_id, entity_id, predicate, value
+            ))
+        );
+        contrib.observations.push(ObservationNode {
+            id: obs_id.clone(),
+            route_id: Some(page.route_id.clone()),
+            source_type: page.source_type,
+            observed_at: now.to_string(),
+            selector: Some("script[type=\"application/ld+json\"]".to_string()),
+            content_hash: page.content_hash.clone(),
+            excerpt: Some(format!("{predicate}={value}")),
+            provenance: "beetle:json-ld-auto".to_string(),
+            source_location: page.source_location.clone(),
+        });
+        contrib.entities.push(EntityNode {
+            id: entity_id.clone(),
+            entity_type: entity_type.to_string(),
+            names: if display_name.is_empty() {
+                vec![slug.to_string()]
+            } else {
+                vec![display_name.to_string()]
+            },
+            fact_ids: Vec::new(),
+            relationship_ids: Vec::new(),
+        });
+        contrib.facts.push(FactNode {
+            id: String::new(),
+            entity_id,
+            predicate: predicate.to_string(),
+            value,
+            datatype: datatype.to_string(),
+            unit,
+            scope: BTreeMap::new(),
+            valid_from: None,
+            valid_until: None,
+            observation_ids: vec![obs_id],
+        });
+    };
+
+    for block in blocks {
+        let types = json_types(block);
+        if types.is_empty() {
+            continue;
+        }
+
+        // Product (offers.price, offers.availability, aggregateRating)
+        if types.iter().any(|t| t == "Product") {
+            let name = json_str(block, "name").unwrap_or_default();
+            let raw_key = json_str(block, "sku").unwrap_or_else(|| name.clone());
+            let slug = slugify(&raw_key);
+            if let Some(offers) = block.get("offers") {
+                let offer_list: Vec<&serde_json::Value> = if let Some(arr) = offers.as_array() {
+                    arr.iter().collect()
+                } else {
+                    vec![offers]
+                };
+                if let Some(first_offer) = offer_list.first() {
+                    if let Some(price) = json_num(first_offer, "price") {
+                        let currency = json_str(first_offer, "priceCurrency");
+                        push_fact(
+                            "product",
+                            &slug,
+                            &name,
+                            "price",
+                            serde_json::json!(price),
+                            "currency",
+                            currency,
+                        );
+                    }
+                    if let Some(avail) = json_str(first_offer, "availability") {
+                        let clean_avail = avail.rsplit('/').next().unwrap_or(&avail).to_string();
+                        push_fact(
+                            "product",
+                            &slug,
+                            &name,
+                            "availability",
+                            serde_json::Value::String(clean_avail),
+                            "string",
+                            None,
+                        );
+                    }
+                }
+            }
+            if let Some(rating) = block.get("aggregateRating") {
+                if let Some(rv) = json_num(rating, "ratingValue") {
+                    push_fact(
+                        "product",
+                        &slug,
+                        &name,
+                        "rating_value",
+                        serde_json::json!(rv),
+                        "number",
+                        None,
+                    );
+                }
+                if let Some(rc) = json_num(rating, "reviewCount") {
+                    push_fact(
+                        "product",
+                        &slug,
+                        &name,
+                        "review_count",
+                        serde_json::json!(rc),
+                        "number",
+                        None,
+                    );
+                }
+            }
+        }
+
+        // Event / SportsEvent (startDate, location)
+        if types.iter().any(|t| t == "Event" || t == "SportsEvent") {
+            let name = json_str(block, "name").unwrap_or_default();
+            let slug = slugify(&name);
+            if let Some(start) = json_str(block, "startDate") {
+                push_fact(
+                    "event",
+                    &slug,
+                    &name,
+                    "start_date",
+                    serde_json::Value::String(start),
+                    "string",
+                    None,
+                );
+            }
+            if let Some(loc_name) = block
+                .get("location")
+                .and_then(|l| json_str(l, "name").or_else(|| l.as_str().map(|s| s.to_string())))
+            {
+                push_fact(
+                    "event",
+                    &slug,
+                    &name,
+                    "location",
+                    serde_json::Value::String(loc_name),
+                    "string",
+                    None,
+                );
+            }
+        }
+
+        // Organization (name, url)
+        if types.iter().any(|t| t == "Organization") {
+            let name = json_str(block, "name").unwrap_or_default();
+            let slug = slugify(&name);
+            if let Some(url_val) = json_str(block, "url") {
+                push_fact(
+                    "organization",
+                    &slug,
+                    &name,
+                    "url",
+                    serde_json::Value::String(url_val.trim_end_matches('/').to_string()),
+                    "string",
+                    None,
+                );
+            }
+        }
+
+        // Article / NewsArticle / BlogPosting (datePublished, author)
+        if types
+            .iter()
+            .any(|t| matches!(t.as_str(), "Article" | "NewsArticle" | "BlogPosting"))
+        {
+            let headline = json_str(block, "headline")
+                .or_else(|| json_str(block, "name"))
+                .unwrap_or_default();
+            let slug = slugify(&headline);
+            if let Some(dp) = json_str(block, "datePublished") {
+                push_fact(
+                    "article",
+                    &slug,
+                    &headline,
+                    "date_published",
+                    serde_json::Value::String(dp),
+                    "string",
+                    None,
+                );
+            }
+            if let Some(author_name) = block
+                .get("author")
+                .and_then(|a| json_str(a, "name").or_else(|| a.as_str().map(|s| s.to_string())))
+            {
+                push_fact(
+                    "article",
+                    &slug,
+                    &headline,
+                    "author",
+                    serde_json::Value::String(author_name),
+                    "string",
+                    None,
+                );
+            }
+        }
+
+        // Person (jobTitle)
+        if types.iter().any(|t| t == "Person") {
+            let name = json_str(block, "name").unwrap_or_default();
+            let slug = slugify(&name);
+            if let Some(role) = json_str(block, "jobTitle") {
+                push_fact(
+                    "person",
+                    &slug,
+                    &name,
+                    "job_title",
+                    serde_json::Value::String(role),
+                    "string",
+                    None,
+                );
+            }
+        }
+    }
+}
+
+/// Convenience wrapper for single-page extraction (compiles rules on the fly).
 pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribution {
+    let compiled = compile_declarative_rules(config);
+    extract_page_compiled(page, config, &compiled)
+}
+
+/// Streaming single-page DOM extractor using precompiled declarative rules:
+/// Parses one HTML document, extracts all structural, SEO, GSC, a11y, link, asset,
+/// JSON-LD auto-hydrated facts, and declarative facts, then immediately drops the DOM.
+pub fn extract_page_compiled(
+    page: &PagePayload,
+    config: &BeetleConfig,
+    compiled_rules: &[CompiledDeclarativeRule],
+) -> GraphContribution {
     let doc = Html::parse_document(&page.html);
     let base_parsed = url::Url::parse(&config.base_url).ok();
     let page_parsed = url::Url::parse(&page.url).ok();
@@ -84,7 +425,12 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
     let title = doc
         .select(&SEL_TITLE)
         .next()
-        .map(|el| RE_WS.replace_all(&el.text().collect::<String>(), " ").trim().to_string())
+        .map(|el| {
+            RE_WS
+                .replace_all(&el.text().collect::<String>(), " ")
+                .trim()
+                .to_string()
+        })
         .filter(|s| !s.is_empty());
 
     let description = doc
@@ -110,21 +456,32 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
 
     let h1s: Vec<String> = doc
         .select(&SEL_H1)
-        .map(|el| RE_WS.replace_all(&el.text().collect::<String>(), " ").trim().to_string())
+        .map(|el| {
+            RE_WS
+                .replace_all(&el.text().collect::<String>(), " ")
+                .trim()
+                .to_string()
+        })
         .filter(|s| !s.is_empty())
         .collect();
 
-    // Outgoing internal links (keeping hash fragments for anchor checks)
+    // Outgoing internal links + #fragment anchors
     let mut outgoing_links = BTreeSet::new();
+    let mut outgoing_anchors = BTreeSet::new();
     for el in doc.select(&SEL_A) {
         if let Some(href) = el.value().attr("href") {
             let h = href.trim();
             if h.is_empty()
-                || h.starts_with('#')
                 || h.starts_with("mailto:")
                 || h.starts_with("tel:")
                 || h.starts_with("javascript:")
             {
+                continue;
+            }
+            if let Some(frag) = h.strip_prefix('#') {
+                if !frag.is_empty() {
+                    outgoing_anchors.insert((page.path.clone(), frag.to_string()));
+                }
                 continue;
             }
             if let (Some(base_u), Some(page_u)) = (&base_parsed, &page_parsed) {
@@ -136,9 +493,50 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
                             p.push_str(q);
                         }
                         outgoing_links.insert(p);
+                        if let Some(frag) = resolved.fragment() {
+                            if !frag.is_empty() {
+                                let target_path =
+                                    normalize_route_path(resolved.path(), &config.base_url);
+                                outgoing_anchors.insert((target_path, frag.to_string()));
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    // Local static asset paths (<img src>, <link rel="stylesheet" href>, <script src>)
+    let mut local_assets = BTreeSet::new();
+    let mut record_local_asset = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("data:")
+            || trimmed.starts_with("blob:")
+            || trimmed.starts_with("javascript:")
+        {
+            return;
+        }
+        if let (Some(base_u), Some(page_u)) = (&base_parsed, &page_parsed) {
+            if let Ok(resolved) = page_u.join(trimmed) {
+                if resolved.origin() == base_u.origin() {
+                    let p = resolved.path().to_string();
+                    if !p.is_empty() && p != "/" {
+                        local_assets.insert(p);
+                    }
+                }
+            }
+        }
+    };
+
+    for el in doc.select(&SEL_STYLESHEET) {
+        if let Some(href) = el.value().attr("href") {
+            record_local_asset(href);
+        }
+    }
+    for el in doc.select(&SEL_SCRIPT_SRC) {
+        if let Some(src) = el.value().attr("src") {
+            record_local_asset(src);
         }
     }
 
@@ -168,7 +566,7 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
         .filter(|s| !s.is_empty())
         .collect();
 
-    // Unstyled shared chrome check (matches TS v0.1.3 upgraded logic!)
+    // Unstyled shared chrome check
     let header_el = doc.select(&SEL_HEADER).next();
     let has_header = header_el.is_some() || doc.select(&SEL_NAV).next().is_some();
     let has_ext_css = doc.select(&SEL_STYLESHEET).next().is_some();
@@ -226,6 +624,9 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
     let mut missing_image_alt_count = 0usize;
     for img in doc.select(&SEL_IMG) {
         image_count += 1;
+        if let Some(src) = img.value().attr("src") {
+            record_local_asset(src);
+        }
         let alt = img.value().attr("alt").unwrap_or("").trim();
         if alt.is_empty() {
             missing_image_alt_count += 1;
@@ -380,10 +781,12 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
         .take(60)
         .collect();
 
+    // Domain-agnostic decimal metric tokens for sibling-template entropy checks
+    // (excludes 0.0 and calendar years 1900..=2100 without domain-specific upper/lower caps).
     let numeric_tokens: Vec<f64> = RE_FLOAT
         .find_iter(&visible_text)
         .filter_map(|m| m.as_str().parse::<f64>().ok())
-        .filter(|&n| n > 10.0 && n < 500.0)
+        .filter(|&n| n.is_finite() && n.abs() > 0.0 && !(1900.0..=2100.0).contains(&n))
         .take(40)
         .collect();
 
@@ -394,9 +797,12 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
             .map(|ht| h1s.iter().any(|h| h == ht) || title.as_deref() == Some(ht))
             .unwrap_or(false);
 
-    let tmpl_id = detect_template_id(&page.path);
+    let (tmpl_id, structural_signature) = detect_template(&page.path, &doc);
     let now = Utc::now().to_rfc3339();
-    let base_obs_id = format!("obs:{}", stable_hash(&format!("{}:{}:base", page.route_id, page.content_hash)));
+    let base_obs_id = format!(
+        "obs:{}",
+        stable_hash(&format!("{}:{}:base", page.route_id, page.content_hash))
+    );
 
     let mut contrib = GraphContribution {
         observations: vec![ObservationNode {
@@ -412,10 +818,10 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
         }],
         templates: vec![TemplateNode {
             id: tmpl_id.clone(),
-            detection_method: "url+structural".to_string(),
-            structural_signature: tmpl_id.clone(),
+            detection_method: "url+dom-skeleton".to_string(),
+            structural_signature,
             route_ids: vec![page.route_id.clone()],
-            confidence: 0.9,
+            confidence: 0.92,
         }],
         routes: vec![RouteNode {
             id: page.route_id.clone(),
@@ -432,13 +838,15 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
             outgoing_links: outgoing_links.into_iter().collect(),
             incoming_links: Vec::new(),
             anchor_ids: seen_ids.into_iter().collect(),
+            outgoing_anchors: outgoing_anchors.into_iter().collect(),
+            local_assets: local_assets.into_iter().collect(),
             nav_signature: nav_sig.join("|"),
             footer_signature: footer_sig.join("|"),
             word_count,
             dom_node_count: doc.tree.nodes().count(),
             image_count,
             missing_image_alt_count,
-            json_ld_blocks,
+            json_ld_blocks: json_ld_blocks.clone(),
             json_ld_errors,
             content_hash: page.content_hash.clone(),
             source_type: page.source_type,
@@ -463,33 +871,34 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
         ..Default::default()
     };
 
-    // Declarative zero-code fact extraction from beetle.toml!
-    for rule in &config.declarative_facts {
-        let entity_slug = if let Some(pat) = &rule.entity_from_path {
-            Regex::new(pat)
-                .ok()
-                .and_then(|re| re.captures(&page.path))
+    // Zero-config SiteGraph auto-hydration from JSON-LD
+    if !json_ld_blocks.is_empty() {
+        hydrate_json_ld_facts(&json_ld_blocks, page, &now, &mut contrib);
+    }
+
+    // Precompiled declarative zero-code fact extraction from beetle.toml
+    for compiled in compiled_rules {
+        let rule = &compiled.rule;
+        let entity_slug = if let Some(re) = &compiled.path_regex {
+            re.captures(&page.path)
                 .and_then(|c| c.get(1))
                 .map(|m| m.as_str().to_string())
-        } else if let Some(esel) = &rule.entity_selector {
-            Selector::parse(esel).ok().and_then(|sel| {
-                doc.select(&sel).next().map(|el| {
-                    el.text()
-                        .collect::<String>()
-                        .trim()
-                        .to_lowercase()
-                        .replace(' ', "-")
-                })
+        } else if let Some(sel) = &compiled.entity_selector {
+            doc.select(sel).next().map(|el| {
+                slugify(&el.text().collect::<String>())
             })
         } else {
             None
         };
 
         let Some(slug) = entity_slug else { continue };
-        let Ok(val_sel) = Selector::parse(&rule.value_selector) else {
+        if slug.is_empty() {
+            continue;
+        }
+        let Some(val_sel) = &compiled.value_selector else {
             continue;
         };
-        let Some(val_el) = doc.select(&val_sel).next() else {
+        let Some(val_el) = doc.select(val_sel).next() else {
             continue;
         };
         let raw_val = val_el.text().collect::<String>().trim().to_string();
@@ -513,7 +922,10 @@ pub fn extract_page(page: &PagePayload, config: &BeetleConfig) -> GraphContribut
         let entity_id = format!("{}:{slug}", rule.entity_type);
         let obs_id = format!(
             "obs:{}",
-            stable_hash(&format!("{}:{}:{}:{}", page.route_id, entity_id, rule.predicate, raw_val))
+            stable_hash(&format!(
+                "{}:{}:{}:{}",
+                page.route_id, entity_id, rule.predicate, raw_val
+            ))
         );
 
         contrib.observations.push(ObservationNode {

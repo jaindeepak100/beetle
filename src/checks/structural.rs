@@ -32,6 +32,11 @@ pub fn check(
     let mut title_index: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     let known_paths: BTreeSet<String> = graph.routes.values().map(|r| r.path.clone()).collect();
+    let anchors_by_path: BTreeMap<String, BTreeSet<String>> = graph
+        .routes
+        .values()
+        .map(|r| (r.path.clone(), r.anchor_ids.iter().cloned().collect()))
+        .collect();
 
     for route in graph.routes.values() {
         let noindex = is_noindex(route.robots.as_deref());
@@ -128,6 +133,75 @@ pub fn check(
                             "beetle:structural",
                         ));
                     }
+                }
+
+                // 3b. Native offline local static asset check (<img src>, <link rel="stylesheet">, <script src>)
+                for asset_path in &route.local_assets {
+                    let clean = asset_path.trim_start_matches('/');
+                    if !clean.is_empty()
+                        && !known_paths.contains(asset_path)
+                        && !root.join(clean).exists()
+                    {
+                        findings.push(create_finding(
+                            "broken_static_asset",
+                            Severity::P1,
+                            DetectionMethod::Deterministic,
+                            &format!("{}::asset::{asset_path}", route.id),
+                            format!("Missing static asset {asset_path} on {}", route.path),
+                            format!(
+                                "Local asset \"{asset_path}\" referenced on {} does not exist in the build output.",
+                                route.path
+                            ),
+                            vec![Evidence {
+                                route: Some(route.path.clone()),
+                                selector: Some(format!("[src='{asset_path}'], [href='{asset_path}']")),
+                                excerpt: None,
+                                observed_value: Some(serde_json::json!(asset_path)),
+                                source_type: Some(route.source_type),
+                                source_location: route.source_location.clone(),
+                                observation_id: None,
+                            }],
+                            vec![route.path.clone()],
+                            vec![],
+                            vec![route.template_id.clone()],
+                            Some("Verify the asset file is emitted into the build directory or update the broken path.".to_string()),
+                            "beetle:structural",
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 3c. Broken #fragment anchor check (same-page and cross-page)
+        for (target_path, frag) in &route.outgoing_anchors {
+            if let Some(target_ids) = anchors_by_path.get(target_path) {
+                if !target_ids.contains(frag) {
+                    findings.push(create_finding(
+                        "broken_fragment_anchor",
+                        Severity::P1,
+                        DetectionMethod::Deterministic,
+                        &format!("{}::anchor::{target_path}#{frag}", route.id),
+                        format!("Broken anchor link {target_path}#{frag} on {}", route.path),
+                        format!(
+                            "Anchor link pointing to \"#{frag}\" on {target_path} does not match any element id on the target page."
+                        ),
+                        vec![Evidence {
+                            route: Some(route.path.clone()),
+                            selector: Some(format!("a[href*='#{frag}']")),
+                            excerpt: None,
+                            observed_value: Some(serde_json::json!(format!("{target_path}#{frag}"))),
+                            source_type: Some(route.source_type),
+                            source_location: route.source_location.clone(),
+                            observation_id: None,
+                        }],
+                        vec![route.path.clone()],
+                        vec![],
+                        vec![route.template_id.clone()],
+                        Some(format!(
+                            "Add id=\"{frag}\" to the target section on {target_path} or fix the anchor href."
+                        )),
+                        "beetle:structural",
+                    ));
                 }
             }
         }

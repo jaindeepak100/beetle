@@ -65,6 +65,10 @@ pub struct BeetleConfig {
     pub allow_localhost: bool,
     #[serde(default = "default_tolerance")]
     pub numeric_tolerance: f64,
+    #[serde(default)]
+    pub relative_tolerance_pct: f64,
+    #[serde(default)]
+    pub unit_conversions: BTreeMap<String, BTreeMap<String, f64>>,
     pub homepage_soft_404_title: Option<String>,
     #[serde(default)]
     pub check_static_links: bool,
@@ -98,6 +102,8 @@ impl Default for BeetleConfig {
             max_pages: default_max_pages(),
             allow_localhost: false,
             numeric_tolerance: default_tolerance(),
+            relative_tolerance_pct: 0.0,
+            unit_conversions: BTreeMap::new(),
             homepage_soft_404_title: None,
             check_static_links: true,
             declarative_facts: Vec::new(),

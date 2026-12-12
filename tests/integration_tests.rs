@@ -1,8 +1,9 @@
 use beetle_qa::baseline::{apply_baseline_diff, load_baseline, save_baseline};
-use beetle_qa::comparability::{compare_facts, ComparabilityOutcome};
+use beetle_qa::comparability::{compare_facts, compare_facts_with_config, ComparabilityOutcome};
 use beetle_qa::config::{BeetleConfig, DeclarativeFactRule};
 use beetle_qa::ingest::assert_safe_url;
 use beetle_qa::ir::{FactNode, FindingStatus, GraphContribution, ObservationNode, SiteGraph, SourceType};
+use beetle_qa::mcp::handle_mcp_request;
 use beetle_qa::reporters::{format_agent_manifest, format_markdown, format_sarif};
 use beetle_qa::run_beetle;
 use std::collections::{BTreeMap, BTreeSet};
@@ -222,4 +223,235 @@ fn tier2_controlled_defect_injection_ecommerce_fixture() {
     let loaded = load_baseline(Some(&bl_path)).unwrap();
     let diffed = apply_baseline_diff(res.report.findings.clone(), loaded.as_ref());
     assert!(diffed.iter().all(|f| f.status == FindingStatus::Persisting));
+}
+
+
+#[test]
+fn tier1_custom_unit_conversions_and_relative_tolerance() {
+    let empty_custom = BTreeMap::new();
+
+    // Built-in EUR <-> EUR_CENTS and GB <-> MB
+    let eur = compare_facts_with_config(
+        &make_fact(serde_json::json!(19.99), Some("EUR"), &[]),
+        &make_fact(serde_json::json!(1999.0), Some("EUR_CENTS"), &[]),
+        0.05,
+        0.0,
+        &empty_custom,
+    );
+    assert_eq!(eur.outcome, ComparabilityOutcome::Consistent);
+
+    let data = compare_facts_with_config(
+        &make_fact(serde_json::json!(2.0), Some("GB"), &[]),
+        &make_fact(serde_json::json!(2000.0), Some("MB"), &[]),
+        0.05,
+        0.0,
+        &empty_custom,
+    );
+    assert_eq!(data.outcome, ComparabilityOutcome::Consistent);
+
+    // User-configured custom unit conversion (KG <-> G)
+    let mut custom = BTreeMap::new();
+    let mut kg_group = BTreeMap::new();
+    kg_group.insert("KG".to_string(), 1.0);
+    kg_group.insert("G".to_string(), 0.001);
+    custom.insert("KG".to_string(), kg_group);
+
+    let weight = compare_facts_with_config(
+        &make_fact(serde_json::json!(1.5), Some("KG"), &[]),
+        &make_fact(serde_json::json!(1500.0), Some("G"), &[]),
+        0.05,
+        0.0,
+        &custom,
+    );
+    assert_eq!(weight.outcome, ComparabilityOutcome::Consistent);
+
+    // Relative tolerance (0.5% allows 1000 vs 1004, rejects 1000 vs 1010)
+    let rel_ok = compare_facts_with_config(
+        &make_fact(serde_json::json!(1000.0), Some("USD"), &[]),
+        &make_fact(serde_json::json!(1004.0), Some("USD"), &[]),
+        0.05,
+        0.5,
+        &empty_custom,
+    );
+    assert_eq!(rel_ok.outcome, ComparabilityOutcome::Consistent);
+
+    let rel_fail = compare_facts_with_config(
+        &make_fact(serde_json::json!(1000.0), Some("USD"), &[]),
+        &make_fact(serde_json::json!(1010.0), Some("USD"), &[]),
+        0.05,
+        0.5,
+        &empty_custom,
+    );
+    assert_eq!(rel_fail.outcome, ComparabilityOutcome::Contradiction);
+}
+
+#[test]
+fn tier2_zero_config_json_ld_auto_hydration_catches_price_drift() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("products/pro-plan")).unwrap();
+    fs::create_dir_all(pub_dir.join("pricing")).unwrap();
+
+    fs::write(
+        pub_dir.join("products/pro-plan/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Pro Plan</title><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Pro Plan","sku":"pro-plan","offers":{"@type":"Offer","price":"199","priceCurrency":"USD"}}</script></head><body><main><h1>Pro Plan</h1></main></body></html>"#,
+    )
+    .unwrap();
+
+    fs::write(
+        pub_dir.join("pricing/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Pricing</title><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Pro Plan","sku":"pro-plan","offers":{"@type":"Offer","price":"249","priceCurrency":"USD"}}</script></head><body><main><h1>Pricing</h1></main></body></html>"#,
+    )
+    .unwrap();
+
+    // ZERO declarative_facts config!
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://saas.example.com".to_string();
+    cfg.baseline_path = None;
+
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(res.report.entities_indexed >= 1, "Expected zero-config JSON-LD entity indexing");
+    assert!(res.report.facts_indexed >= 2, "Expected zero-config JSON-LD fact indexing");
+    assert!(
+        res.report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "cross_route_fact_contradiction"),
+        "Expected zero-config cross-route Product price contradiction"
+    );
+}
+
+#[test]
+fn tier2_broken_fragment_anchors_and_static_assets_and_sarif_canonical_desc() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("docs/api/v1")).unwrap();
+
+    fs::write(
+        pub_dir.join("index.html"),
+        r##"<!doctype html><html lang="en"><head><title>Home</title><link rel="stylesheet" href="/assets/missing.css"></head><body><main><h1 id="top">Home</h1><img src="/img/missing-logo.png" alt="Logo"><a href="#does-not-exist">Bad local anchor</a><a href="/docs/api/v1#bad-section">Bad cross anchor</a></main></body></html>"##,
+    )
+    .unwrap();
+
+    fs::write(
+        pub_dir.join("docs/api/v1/index.html"),
+        r##"<!doctype html><html lang="en"><head><title>API v1</title></head><body><main><h1 id="overview">API v1</h1><a href="#overview">Valid anchor</a></main></body></html>"##,
+    )
+    .unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://docs.example.com".to_string();
+    cfg.baseline_path = None;
+    cfg.check_static_links = true;
+
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    let rules: BTreeSet<&str> = res.report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(rules.contains("broken_fragment_anchor"), "Expected broken_fragment_anchor");
+    assert!(rules.contains("broken_static_asset"), "Expected broken_static_asset");
+
+    // Verify deep template clustering preserves /docs/api/:slug (not lumped with /docs/:slug)
+    assert!(
+        res.graph.templates.contains_key("tmpl:docs/api/:slug"),
+        "Expected depth-aware template id tmpl:docs/api/:slug, got {:?}",
+        res.graph.templates.keys().collect::<Vec<_>>()
+    );
+
+    // Verify SARIF shortDescription uses canonical reusable rule description, not a page-specific title
+    let sarif: serde_json::Value = serde_json::from_str(&format_sarif(&res.report)).unwrap();
+    let sarif_rules = sarif["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
+    let anchor_rule = sarif_rules
+        .iter()
+        .find(|r| r["id"] == "broken_fragment_anchor")
+        .unwrap();
+    let desc = anchor_rule["shortDescription"]["text"].as_str().unwrap();
+    assert!(
+        !desc.contains("#does-not-exist") && desc.contains("Broken Links, Anchors & Static Assets"),
+        "Expected reusable canonical SARIF rule description, got: {desc}"
+    );
+}
+
+#[test]
+fn tier2_true_six_state_baseline_resolved_and_reappeared() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(&pub_dir).unwrap();
+    let bl_path = tmp.path().join("beetle-baseline.json");
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://base.example.com".to_string();
+    cfg.baseline_path = None;
+
+    // Step 1: Broken page (missing <title>) -> New -> Save baseline
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html lang="en"><head></head><body><main><h1>Hello</h1></main></body></html>"#,
+    )
+    .unwrap();
+    let r1 = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(r1.report.findings.iter().any(|f| f.rule_id == "missing_title" && f.status == FindingStatus::New));
+    let bl1 = save_baseline(&bl_path, &r1.report.findings, None).unwrap();
+
+    // Step 2: Fix <title> -> Diff shows Resolved -> Save baseline retains resolved_at
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Fixed Title</title></head><body><main><h1>Hello</h1></main></body></html>"#,
+    )
+    .unwrap();
+    cfg.baseline_path = Some(bl_path.to_string_lossy().to_string());
+    let r2 = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(
+        r2.report.findings.iter().any(|f| f.rule_id == "missing_title" && f.status == FindingStatus::Resolved),
+        "Expected missing_title to be marked Resolved"
+    );
+    assert_eq!(*r2.report.counts_by_status.get(&FindingStatus::Resolved).unwrap_or(&0), 1);
+    save_baseline(&bl_path, &r2.report.findings, Some(&bl1)).unwrap();
+
+    // Step 3: Re-introduce missing <title> -> Diff marks it Reappeared!
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html lang="en"><head></head><body><main><h1>Hello</h1></main></body></html>"#,
+    )
+    .unwrap();
+    let r3 = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(
+        r3.report.findings.iter().any(|f| f.rule_id == "missing_title" && f.status == FindingStatus::Reappeared),
+        "Expected missing_title to be marked Reappeared after returning"
+    );
+}
+
+#[test]
+fn tier2_mcp_stdio_protocol_tools_list_and_call() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(&pub_dir).unwrap();
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html lang="en"><head><title>MCP Test</title><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Starter","sku":"starter","offers":{"@type":"Offer","price":"49","priceCurrency":"USD"}}</script></head><body><main><h1>Starter</h1></main></body></html>"#,
+    )
+    .unwrap();
+
+    let init = handle_mcp_request(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "beetle");
+
+    let list = handle_mcp_request(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 3);
+
+    let call = handle_mcp_request(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "beetle_graph",
+            "arguments": { "dir": pub_dir.to_string_lossy() }
+        }
+    }))
+    .unwrap();
+    let text = call["result"]["content"][0]["text"].as_str().unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(parsed["entities"], 1);
+    assert_eq!(parsed["facts"], 1);
 }

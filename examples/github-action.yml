@@ -1,4 +1,4 @@
-name: Beetle Integrity Gate
+name: Website Integrity Gate (Beetle)
 
 on:
   pull_request:
@@ -13,12 +13,18 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm ci && npm run build
-      - name: Run Beetle Gate (SARIF)
-        run: npx beetle gate ./public --sarif > beetle.sarif
+
+      - name: Build your site
+        run: npm ci && npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Beetle CLI
+        run: cargo install --git https://github.com/jaindeepak100/beetle --locked
+
+      - name: Run Beetle Integrity Gate (SARIF)
+        run: beetle gate ./dist --sarif > beetle.sarif
+
       - name: Upload SARIF to GitHub Code Scanning
         if: always()
         uses: github/codeql-action/upload-sarif@v3

@@ -1,7 +1,8 @@
 use beetle_qa::baseline::{load_baseline, save_baseline};
 use beetle_qa::config::BeetleConfig;
+use beetle_qa::mcp::run_mcp_stdio;
 use beetle_qa::reporters::{format_agent_manifest, format_json, format_markdown, format_sarif};
-use beetle_qa::run_beetle;
+use beetle_qa::{run_beetle, run_beetle_with_live, LiveOptions};
 use clap::{Parser, Subcommand};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,12 @@ enum Commands {
         base_url: Option<String>,
         #[arg(long)]
         allow_localhost: bool,
+        #[arg(long)]
+        crawl: bool,
+        #[arg(long, default_value_t = 2)]
+        max_depth: usize,
+        #[arg(long)]
+        max_pages: Option<usize>,
         #[arg(long)]
         librecrawl_json: Option<String>,
         #[arg(long)]
@@ -100,6 +107,8 @@ enum Commands {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Run offline stdio MCP server (JSON-RPC 2.0) for Claude Code, Cursor, Windsurf, and coding agents
+    Mcp,
 }
 
 fn load_and_override(
@@ -176,14 +185,27 @@ fail_on_regression = true
                 }
             }
         }
-        Commands::Live { url, config, base_url, allow_localhost, librecrawl_json, json, sarif, agent } => {
-            let mut cfg = load_and_override(config, None, base_url, None, None);
+        Commands::Live {
+            url,
+            config,
+            base_url,
+            allow_localhost,
+            crawl,
+            max_depth,
+            max_pages,
+            librecrawl_json,
+            json,
+            sarif,
+            agent,
+        } => {
+            let mut cfg = load_and_override(config, None, base_url, None, max_pages);
             cfg.allow_localhost = allow_localhost;
             if let Some(lc) = librecrawl_json {
                 cfg.librecrawl_json_path = Some(lc);
             }
             let urls: Vec<String> = url.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-            match run_beetle("live", &cfg, &urls) {
+            let opts = LiveOptions { crawl, max_depth };
+            match run_beetle_with_live("live", &cfg, &urls, &opts) {
                 Ok(res) => emit_report(&res.report, json, sarif, agent),
                 Err(e) => {
                     eprintln!("Beetle error: {e}");
@@ -260,6 +282,12 @@ fail_on_regression = true
                     eprintln!("Beetle error: {e}");
                     process::exit(1);
                 }
+            }
+        }
+        Commands::Mcp => {
+            if let Err(e) = run_mcp_stdio() {
+                eprintln!("Beetle MCP error: {e}");
+                process::exit(1);
             }
         }
     }

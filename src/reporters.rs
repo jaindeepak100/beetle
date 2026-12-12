@@ -9,10 +9,6 @@ fn rule_meta(rule_id: &str) -> (&'static str, &'static str) {
             "Data & Factual Consistency",
             "Visitors and AI answer engines see conflicting numbers or facts for the same entity on different pages, directly eroding trust and authority.",
         ),
-        "cricrizz_intra_page_gap_mismatch" => (
-            "Data & Factual Consistency",
-            "Badges/summaries contradict the numbers right below them on the same page, making the product look broken or unverified.",
-        ),
         "missing_entity_reference" => (
             "Data & Factual Consistency",
             "Pages reference entities missing from your SiteGraph, creating dead-end user journeys.",
@@ -37,9 +33,9 @@ fn rule_meta(rule_id: &str) -> (&'static str, &'static str) {
             "Google Rich Results & Structured Data",
             "Without a stable @id URI, Google's Knowledge Graph treats repeated Organization/WebSite declarations on different pages as separate entities, weakening brand authority.",
         ),
-        "broken_internal_link" | "http_error_status" => (
-            "Broken Links & Live Crawl Health",
-            "Broken internal links and 4xx/5xx pages frustrate visitors, leak internal PageRank, and waste search crawl budget.",
+        "broken_internal_link" | "http_error_status" | "broken_fragment_anchor" | "broken_static_asset" => (
+            "Broken Links, Anchors & Static Assets",
+            "Broken internal links, missing #fragment targets, missing static assets, and 4xx/5xx pages frustrate visitors, leak internal PageRank, and waste search crawl budget.",
         ),
         "html_duplicate_id" => (
             "HTML & Markup Quality",
@@ -59,7 +55,7 @@ fn rule_meta(rule_id: &str) -> (&'static str, &'static str) {
         ),
         "broken_english_ordinal" | "currency_sign_typo" | "grammar_plural_bug" => (
             "Copy & Formatting Polish",
-            "Glitches like '82th', '₹-2.95', or '1 wickets' make automated data pages look unpolished.",
+            "Glitches like '82th', '$-2.95', or '1 items' make automated data pages look unpolished.",
         ),
         _ => (
             "General Site Integrity",
@@ -87,7 +83,7 @@ pub fn format_markdown(report: &GateReport) -> String {
             report.observations_indexed
         ),
         format!(
-            "**Severity Breakdown:** P0 (Blocker)={} · P1 (High)={} · P2 (Medium)={} · P3 (Low)={} _(new={}, persisting={}, changed={})_",
+            "**Severity Breakdown:** P0 (Blocker)={} · P1 (High)={} · P2 (Medium)={} · P3 (Low)={} _(new={}, persisting={}, changed={}, resolved={}, reappeared={})_",
             report.counts_by_severity.get(&Severity::P0).unwrap_or(&0),
             report.counts_by_severity.get(&Severity::P1).unwrap_or(&0),
             report.counts_by_severity.get(&Severity::P2).unwrap_or(&0),
@@ -95,6 +91,8 @@ pub fn format_markdown(report: &GateReport) -> String {
             report.counts_by_status.get(&FindingStatus::New).unwrap_or(&0),
             report.counts_by_status.get(&FindingStatus::Persisting).unwrap_or(&0),
             report.counts_by_status.get(&FindingStatus::Changed).unwrap_or(&0),
+            report.counts_by_status.get(&FindingStatus::Resolved).unwrap_or(&0),
+            report.counts_by_status.get(&FindingStatus::Reappeared).unwrap_or(&0),
         ),
     ];
 
@@ -254,10 +252,11 @@ pub fn format_sarif(report: &GateReport) -> String {
             continue;
         }
         rules_map.entry(f.rule_id.clone()).or_insert_with(|| {
+            let (category, canonical_desc) = rule_meta(&f.rule_id);
             serde_json::json!({
                 "id": f.rule_id,
                 "name": f.rule_id,
-                "shortDescription": { "text": f.title }
+                "shortDescription": { "text": format!("{category}: {canonical_desc}") }
             })
         });
         let level = match f.severity {

@@ -1,0 +1,23 @@
+dir = "./dist"
+base_url = "https://shop.example.com"
+baseline_path = "./beetle-baseline.json"
+check_static_links = true
+numeric_tolerance = 0.05
+relative_tolerance_pct = 0.5
+
+# Universal stdin/stdout JSON plugin (works in Node, Python, Go, or Bash)
+plugins = ["node ./examples/custom-plugin/plugin.mjs"]
+
+[gate]
+fail_on = ["P0"]
+fail_on_new_findings = false
+fail_on_regression = true
+
+# Optional declarative zero-code fact extraction (supplements automatic JSON-LD hydration)
+[[declarative_facts]]
+entity_type = "product"
+entity_from_path = "^/products/([^/]+)"
+value_selector = "[data-price]"
+predicate = "display_price"
+datatype = "currency"
+unit = "USD"

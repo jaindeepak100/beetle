@@ -5,6 +5,7 @@ pub mod config;
 pub mod extract;
 pub mod ingest;
 pub mod ir;
+pub mod mcp;
 pub mod plugins;
 pub mod reporters;
 
@@ -13,12 +14,12 @@ use baseline::{
 };
 use chrono::Utc;
 use config::BeetleConfig;
-use extract::extract_page;
+use extract::{compile_declarative_rules, extract_page_compiled};
 use ingest::{discover_static_html, fetch_safe_live_page, read_static_page};
 use ir::{Finding, GraphContribution, SiteGraph, IR_VERSION};
 use plugins::{ingest_librecrawl_json, run_external_plugin};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::time::Instant;
 
@@ -27,21 +28,72 @@ pub struct RunResult {
     pub graph: SiteGraph,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct LiveOptions {
+    pub crawl: bool,
+    pub max_depth: usize,
+}
+
 pub fn run_beetle(mode: &str, config: &BeetleConfig, live_urls: &[String]) -> Result<RunResult, String> {
+    run_beetle_with_live(mode, config, live_urls, &LiveOptions::default())
+}
+
+pub fn run_beetle_with_live(
+    mode: &str,
+    config: &BeetleConfig,
+    live_urls: &[String],
+    live_opts: &LiveOptions,
+) -> Result<RunResult, String> {
     let start = Instant::now();
     let mut graph = SiteGraph::new(&config.base_url);
     let mut sitemap_urls = BTreeSet::new();
     let mut static_root_buf = None;
 
+    // Precompile all declarative regexes & CSS selectors ONCE before parallel/live extraction
+    let compiled_rules = compile_declarative_rules(config);
+
     if mode == "live" && !live_urls.is_empty() {
-        for u in live_urls {
-            match fetch_safe_live_page(u, &config.base_url, config.allow_localhost) {
+        let mut queue: VecDeque<(String, usize)> = live_urls
+            .iter()
+            .map(|u| (u.clone(), 0usize))
+            .collect();
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let base_origin = url::Url::parse(&config.base_url).ok().map(|u| u.origin());
+
+        while let Some((u, depth)) = queue.pop_front() {
+            if visited.len() >= config.max_pages {
+                break;
+            }
+            if !visited.insert(u.clone()) {
+                continue;
+            }
+            match fetch_safe_live_page(&u, &config.base_url, config.allow_localhost) {
                 Ok(page) => {
-                    let c = extract_page(&page, config);
+                    let c = extract_page_compiled(&page, config, &compiled_rules);
+                    if live_opts.crawl && depth < live_opts.max_depth {
+                        if let Some(route) = c.routes.first() {
+                            if let Ok(page_u) = url::Url::parse(&page.url) {
+                                for href in &route.outgoing_links {
+                                    if let Ok(resolved) = page_u.join(href) {
+                                        let same_origin = base_origin
+                                            .as_ref()
+                                            .map(|o| resolved.origin() == *o)
+                                            .unwrap_or(true);
+                                        if same_origin {
+                                            let next_url = resolved.to_string();
+                                            if !visited.contains(&next_url) {
+                                                queue.push_back((next_url, depth + 1));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     graph.apply_contributions(vec![c]);
                 }
                 Err(err) => {
-                    let path_part = url::Url::parse(u)
+                    let path_part = url::Url::parse(&u)
                         .map(|p| p.path().to_string())
                         .unwrap_or_else(|_| u.clone());
                     let synth = ingest::PagePayload {
@@ -55,7 +107,7 @@ pub fn run_beetle(mode: &str, config: &BeetleConfig, live_urls: &[String]) -> Re
                         redirect_chain: Vec::new(),
                         source_location: None,
                     };
-                    let c = extract_page(&synth, config);
+                    let c = extract_page_compiled(&synth, config, &compiled_rules);
                     graph.apply_contributions(vec![c]);
                 }
             }
@@ -71,7 +123,7 @@ pub fn run_beetle(mode: &str, config: &BeetleConfig, live_urls: &[String]) -> Re
             .par_iter()
             .filter_map(|file| {
                 let page = read_static_page(root, file, &config.base_url)?;
-                Some(extract_page(&page, config))
+                Some(extract_page_compiled(&page, config, &compiled_rules))
             })
             .collect();
 

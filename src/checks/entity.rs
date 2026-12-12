@@ -1,4 +1,4 @@
-use crate::comparability::{compare_facts, ComparabilityOutcome};
+use crate::comparability::{compare_facts_with_config, ComparabilityOutcome};
 use crate::config::BeetleConfig;
 use crate::ir::{
     create_finding, DetectionMethod, Evidence, FactNode, Finding, Severity, SiteGraph,
@@ -50,7 +50,13 @@ pub fn check(graph: &SiteGraph, config: &BeetleConfig) -> Vec<Finding> {
                 for j in (i + 1)..group.len() {
                     let a = group[i];
                     let b = group[j];
-                    let res = compare_facts(a, b, config.numeric_tolerance);
+                    let res = compare_facts_with_config(
+                        a,
+                        b,
+                        config.numeric_tolerance,
+                        config.relative_tolerance_pct,
+                        &config.unit_conversions,
+                    );
                     if res.outcome != ComparabilityOutcome::Contradiction {
                         continue;
                     }

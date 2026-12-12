@@ -19,6 +19,8 @@ pub struct BaselineEntry {
     pub suppressed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suppress_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -71,10 +73,20 @@ pub fn save_baseline(
     let now = Utc::now().to_rfc3339();
     let mut entries = BTreeMap::new();
 
+    let active_fps: BTreeSet<&str> = findings
+        .iter()
+        .filter(|f| f.status != FindingStatus::Resolved)
+        .map(|f| f.fingerprint.as_str())
+        .collect();
+
     if let Some(ex) = existing {
         for (fp, e) in &ex.entries {
-            if e.suppressed {
-                entries.insert(fp.clone(), e.clone());
+            if !active_fps.contains(fp.as_str()) {
+                let mut retained = e.clone();
+                if !retained.suppressed && retained.resolved_at.is_none() {
+                    retained.resolved_at = Some(now.clone());
+                }
+                entries.insert(fp.clone(), retained);
             }
         }
     }
@@ -96,6 +108,7 @@ pub fn save_baseline(
                 last_seen_at: now.clone(),
                 suppressed: prev.map(|p| p.suppressed).unwrap_or(false),
                 suppress_reason: prev.and_then(|p| p.suppress_reason.clone()),
+                resolved_at: None,
             },
         );
     }
@@ -128,12 +141,16 @@ pub fn apply_baseline_diff(findings: Vec<Finding>, baseline: Option<&BaselineFil
             .collect();
     };
 
-    findings
+    let mut current_fps = BTreeSet::new();
+    let mut out: Vec<Finding> = findings
         .into_iter()
         .map(|mut f| {
+            current_fps.insert(f.fingerprint.clone());
             if let Some(prev) = base.entries.get(&f.fingerprint) {
                 if prev.suppressed {
                     f.status = FindingStatus::Suppressed;
+                } else if prev.resolved_at.is_some() {
+                    f.status = FindingStatus::Reappeared;
                 } else if prev.severity != f.severity || prev.affected_routes != f.affected_routes {
                     f.status = FindingStatus::Changed;
                 } else {
@@ -144,7 +161,32 @@ pub fn apply_baseline_diff(findings: Vec<Finding>, baseline: Option<&BaselineFil
             }
             f
         })
-        .collect()
+        .collect();
+
+    // Emit Resolved entries for previously-active baseline findings that are now fixed
+    for (fp, prev) in &base.entries {
+        if !prev.suppressed && prev.resolved_at.is_none() && !current_fps.contains(fp) {
+            out.push(Finding {
+                id: format!("fnd:{fp}"),
+                fingerprint: fp.clone(),
+                rule_id: prev.rule_id.clone(),
+                severity: prev.severity,
+                detection_method: crate::ir::DetectionMethod::Deterministic,
+                confidence: None,
+                status: FindingStatus::Resolved,
+                title: prev.title.clone(),
+                description: format!("Resolved since baseline: {}", prev.title),
+                evidence: Vec::new(),
+                affected_routes: prev.affected_routes.clone(),
+                entity_ids: Vec::new(),
+                template_ids: Vec::new(),
+                remediation: None,
+                source: "beetle:baseline".to_string(),
+            });
+        }
+    }
+
+    out
 }
 
 pub fn sort_findings_deterministically(findings: &mut [Finding]) {

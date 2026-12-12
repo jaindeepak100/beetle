@@ -89,6 +89,10 @@ pub struct RouteNode {
     pub outgoing_links: Vec<String>,
     pub incoming_links: Vec<String>,
     pub anchor_ids: Vec<String>,
+    #[serde(default)]
+    pub outgoing_anchors: Vec<(String, String)>,
+    #[serde(default)]
+    pub local_assets: Vec<String>,
     pub nav_signature: String,
     pub footer_signature: String,
     pub word_count: usize,

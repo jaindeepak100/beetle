@@ -6,10 +6,10 @@ Most QA tools inspect one page at a time or flood CI with noisy 0–100 scores a
 
 ## What Beetle Does
 
-- **Cross-Route Factual & Numerical Consistency:** Detects when the same entity (product, price, profile, spec, valuation) shows conflicting values on different pages — while its **Fact Comparability Engine** respects scopes (`region`, `season`, `currency`), explicit unit conversions, and temporal validity so different contexts never trigger false positives.
-- **Template-Clustered Root-Cause Reporting:** Collapses 1,000 repeated page errors into **1 actionable template root cause** (e.g., `tmpl:products/:slug — 1,000 nodes affected`) with plain-English **What is wrong**, **What it can hurt**, **Sample routes**, and **How to fix**.
-- **Pre-Deploy Static & Live Checks:** Runs natively against local build directories (`dist/`, `.next/`, `public/`) or live URLs — catching broken internal links, duplicate HTML IDs, Google Search Console Rich Result criticals & warnings, missing JSON-LD `@id` brand identity, homepage soft-404s, unstyled shared chrome, SSR empty states, and accessibility landmark/label defects.
-- **Deterministic CI Gates & Coding-Agent Output:** Zero-flake 6-state baseline diff (`new`, `persisting`, `resolved`, `changed`, `suppressed`, `reappeared`) with explicit deployment policies, human Markdown, full `--json`, GitHub Code Scanning `--sarif`, and a compact token-efficient `--agent` fix manifest.
+- **Zero-Config Cross-Route Factual Consistency:** Automatically hydrates the SiteGraph from standard Schema.org JSON-LD (`Product`, `Event`, `Organization`, `Article`, `Person`) on Run 1 with zero config — plus optional `[[declarative_facts]]` selectors. Its **Fact Comparability Engine** respects scopes (`region`, `season`, `currency`), built-in & custom unit conversions (`USD`, `EUR`, `GBP`, `INR`, data sizes), relative tolerances, and temporal validity so different contexts never trigger false positives.
+- **Template-Clustered Root-Cause Reporting:** Combines normalized URL patterns with DOM structural skeletons to collapse 1,000 repeated page errors into **1 actionable template root cause** (e.g., `tmpl:products/:slug — 1,000 nodes affected`) with plain-English **What is wrong**, **What it can hurt**, **Sample routes**, and **How to fix**.
+- **Pre-Deploy Static & Live Checks:** Runs natively against local build directories (`dist/`, `.next/`, `public/`) or live sites (`beetle live --crawl`) — catching broken internal links, broken `#fragment` anchors, missing local static assets, duplicate HTML IDs, Google Search Console Rich Result criticals & warnings, missing JSON-LD `@id` brand identity, homepage soft-404s, unstyled shared chrome, SSR empty states, and accessibility landmark/label defects.
+- **Deterministic CI Gates & Built-In Offline MCP Server:** Zero-flake 6-state baseline diff (`new`, `persisting`, `resolved`, `changed`, `suppressed`, `reappeared`) with explicit deployment policies, human Markdown, full `--json`, GitHub Code Scanning `--sarif`, compact `--agent` fix manifests, and a built-in zero-cost stdio MCP server (`beetle mcp`) for Claude Code, Cursor, and Windsurf.
 - **Fast, Local-First & Private:** Single `5.5 MB` native binary (scans 1,200+ pages in ~220ms), zero runtime dependencies, zero telemetry, SSRF-hardened live fetching, and 100% MIT licensed.
 
 ## Example Output
@@ -56,6 +56,12 @@ cargo build --release
 ./target/release/beetle gate ./public --sarif > beetle.sarif
 ./target/release/beetle explain cross_route_fact_contradiction ./public
 ./target/release/beetle graph ./public --entity product:pro-plan
+
+# Bounded live HTTP crawl (SSRF-hardened)
+./target/release/beetle live --url https://example.com --crawl --max-depth 2
+
+# Offline stdio MCP server (for Claude Code, Cursor, Windsurf)
+./target/release/beetle mcp
 ```
 
 ## Extensibility (`beetle.toml`)
