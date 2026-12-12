@@ -8,6 +8,7 @@ pub mod ir;
 pub mod mcp;
 pub mod plugins;
 pub mod reporters;
+pub mod visual;
 
 use baseline::{
     apply_baseline_diff, evaluate_gate, load_baseline, sort_findings_deterministically, GateReport,
@@ -37,6 +38,7 @@ pub struct RunResult {
 pub struct LiveOptions {
     pub crawl: bool,
     pub max_depth: usize,
+    pub screenshots_dir: Option<std::path::PathBuf>,
 }
 
 /// Derive a clean origin URL (`scheme://host[:port]`) from a seed URL when `--base-url` wasn't overridden.
@@ -274,6 +276,20 @@ pub fn run_beetle_with_live(
             Err(err) => {
                 eprintln!("[beetle plugin warning] {err}");
             }
+        }
+    }
+
+    // Native pure-Rust CDP visual & runtime audit when mode == "visual" (zero Node.js / Playwright!)
+    if mode == "visual" && effective_config.plugins.is_empty() {
+        let max_visual_routes = effective_config.max_pages.min(12).max(1);
+        match visual::run_native_visual_audit(
+            static_root_buf.as_deref(),
+            live_urls,
+            max_visual_routes,
+            live_opts.screenshots_dir.as_deref(),
+        ) {
+            Ok(vf) => plugin_findings.extend(vf),
+            Err(err) => return Err(format!("Native visual audit failed: {err}")),
         }
     }
 

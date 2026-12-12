@@ -1,6 +1,6 @@
 {
   "name": "beetle-qa",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Open-source Website Integrity Engine (native Rust binary wrapper): SiteGraph IR, Fact Comparability, Template-Clustered Root-Cause Reporting, and CI gates.",
   "author": "Deepak Jain",
   "license": "MIT",

@@ -140,6 +140,39 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
             ));
         }
 
+        // Thin-content / low-text-ratio heuristic: heavy DOM shell with almost zero visible copy
+        let is_ok_status = r.status_code.map(|c| c == 200).unwrap_or(true);
+        if is_ok_status && !noindex && r.redirect_chain.is_empty() && r.word_count < 25 && r.dom_node_count >= 15 {
+            findings.push(create_finding(
+                "thin_content_page",
+                Severity::P2,
+                DetectionMethod::Heuristic,
+                &r.id,
+                format!("Thin / sparse rendered content on {} ({} words across {} DOM nodes)", r.path, r.word_count, r.dom_node_count),
+                format!(
+                    "Route {} renders {} DOM elements but only {} visible words, indicating an incomplete template, failed data fetch, or unhydrated CSR shell.",
+                    r.path, r.dom_node_count, r.word_count
+                ),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("main".to_string()),
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!({
+                        "wordCount": r.word_count,
+                        "domNodeCount": r.dom_node_count
+                    })),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Verify SSR/SSG data loading and ensure the route renders meaningful primary content (or mark utility routes noindex).".to_string()),
+                "beetle:template",
+            ));
+        }
+
         if !f.ssr_empty_states.is_empty() && !noindex {
             findings.push(create_finding(
                 "ssr_empty_state_leak",

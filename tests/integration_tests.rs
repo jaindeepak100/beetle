@@ -799,3 +799,41 @@ fn tier2_p0_utf8_truncation_script_stripping_ignore_rules_and_unit_outer_key() {
     assert!(!junit.contains("beetle.duplicate_h1"));
     assert!(junit.contains("beetle.duplicate_title"));
 }
+
+#[test]
+fn tier2_thin_content_heuristic_catches_sparse_shell_and_skips_rich_page() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("sparse")).unwrap();
+    fs::create_dir_all(pub_dir.join("rich")).unwrap();
+
+    // Heavy DOM skeleton (>15 elements) with only 4 visible words -> must trigger thin_content_page
+    fs::write(
+        pub_dir.join("sparse/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Sparse Page</title></head><body>
+        <header><nav><a href="/">Home</a></nav></header>
+        <main><h1>Loading...</h1><div><div><div><span></span><span></span><span></span></div></div></div>
+        <section><article><div><div><div></div></div></div></article></section></main>
+        <footer><p>Corp</p></footer></body></html>"#,
+    )
+    .unwrap();
+
+    // Rich content page (>25 words) -> must NOT trigger thin_content_page
+    fs::write(
+        pub_dir.join("rich/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Rich Page</title></head><body>
+        <main><h1>Complete Product Guide</h1>
+        <p>Beetle analyzes entire static and live websites as a deterministic SiteGraph so engineering teams catch factual contradictions, broken assets, layout shifts, and responsive defects before shipping to production users worldwide.</p>
+        </main></body></html>"#,
+    )
+    .unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://thin.example.com".to_string();
+    cfg.baseline_path = None;
+
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(res.report.findings.iter().any(|f| f.rule_id == "thin_content_page" && f.affected_routes.contains(&"/sparse".to_string())));
+    assert!(!res.report.findings.iter().any(|f| f.rule_id == "thin_content_page" && f.affected_routes.contains(&"/rich".to_string())));
+}

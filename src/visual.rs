@@ -1,0 +1,1038 @@
+use crate::ir::{create_finding, DetectionMethod, Evidence, Finding, Severity, SourceType};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use url::Url;
+
+const VIEWPORTS: [(&str, u32, u32); 3] = [
+    ("desktop", 1280, 800),
+    ("tablet", 768, 1024),
+    ("mobile", 375, 812),
+];
+
+const CLS_INIT_SCRIPT: &str = r#"
+window.__BEETLE_CLS__ = { value: 0, entries: [] };
+try {
+  const po = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      if (!entry.hadRecentInput) {
+        window.__BEETLE_CLS__.value += entry.value;
+        const sources = (entry.sources || [])
+          .map((s) => (s.node && s.node.tagName ? s.node.tagName.toLowerCase() + (s.node.id ? '#' + s.node.id : '') : ''))
+          .filter(Boolean);
+        window.__BEETLE_CLS__.entries.push({ value: entry.value, sources });
+      }
+    }
+  });
+  po.observe({ type: 'layout-shift', buffered: true });
+} catch (e) {}
+"#;
+
+const RUNTIME_AUDIT_JS: &str = r#"
+(async () => {
+  try { await document.fonts.ready; } catch (e) {}
+  const failedFonts = [];
+  if (document.fonts) {
+    for (const f of Array.from(document.fonts)) {
+      if (f.status === 'error') {
+        failedFonts.push({ family: f.family, weight: f.weight, style: f.style });
+      }
+    }
+  }
+  const brokenImages = [];
+  for (const img of Array.from(document.querySelectorAll('img'))) {
+    const cs = getComputedStyle(img);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    if (img.complete && img.naturalWidth === 0) {
+      brokenImages.push({
+        src: img.getAttribute('src') || '(missing src)',
+        alt: img.getAttribute('alt') || '',
+        selector: img.id ? '#' + img.id : 'img[src="' + (img.getAttribute('src') || '').slice(0, 60) + '"]'
+      });
+    }
+  }
+  const styles = {};
+  const h1 = document.querySelector('h1');
+  if (h1) {
+    const cs = getComputedStyle(h1);
+    styles.h1 = cs.fontFamily.split(',')[0].trim() + '|' + cs.fontSize + '|' + cs.color;
+  }
+  const btn = document.querySelector('main button, button');
+  if (btn) {
+    const cs = getComputedStyle(btn);
+    styles.button = cs.fontFamily.split(',')[0].trim() + '|' + cs.fontSize + '|' + cs.backgroundColor + '|' + cs.borderRadius;
+  }
+  const cls = window.__BEETLE_CLS__ || { value: 0, entries: [] };
+  return JSON.stringify({ failedFonts, brokenImages: brokenImages.slice(0, 15), styles, cls });
+})()
+"#;
+
+const RESPONSIVE_AUDIT_JS: &str = r#"
+(() => {
+  const docEl = document.documentElement;
+  const overflowPx = docEl.scrollWidth - docEl.clientWidth;
+  const clipped = [];
+  for (const el of Array.from(document.querySelectorAll('h1, h2, h3, p, a, button, span')).slice(0, 400)) {
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    if (cs.overflowX === 'hidden' && cs.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 6 && el.clientWidth > 20) {
+      const txt = (el.textContent || '').trim();
+      if (txt.length > 3) {
+        clipped.push({
+          selector: el.id ? '#' + el.id : el.tagName.toLowerCase(),
+          text: txt.slice(0, 40),
+          overflowPx: el.scrollWidth - el.clientWidth
+        });
+      }
+    }
+  }
+  const overlaps = [];
+  const controls = Array.from(document.querySelectorAll("button, a[href], input:not([type='hidden'])"))
+    .filter((el) => {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 4 && r.height > 4;
+    })
+    .slice(0, 120);
+  for (let i = 0; i < controls.length; i++) {
+    const a = controls[i];
+    const ra = a.getBoundingClientRect();
+    for (let j = i + 1; j < controls.length; j++) {
+      const b = controls[j];
+      if (a.contains(b) || b.contains(a)) continue;
+      const rb = b.getBoundingClientRect();
+      const ix = Math.max(0, Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left));
+      const iy = Math.max(0, Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top));
+      const interArea = ix * iy;
+      const minArea = Math.min(ra.width * ra.height, rb.width * rb.height);
+      if (minArea > 0 && interArea / minArea > 0.25) {
+        overlaps.push({
+          a: a.id ? '#' + a.id : a.tagName.toLowerCase(),
+          b: b.id ? '#' + b.id : b.tagName.toLowerCase(),
+          overlapPct: Math.round((interArea / minArea) * 100)
+        });
+        break;
+      }
+    }
+    if (overlaps.length >= 5) break;
+  }
+  return JSON.stringify({ overflowPx, clipped: clipped.slice(0, 5), overlaps });
+})()
+"#;
+
+const INTERACTION_AUDIT_JS: &str = r#"
+(async () => {
+  const skipWords = /delete|remove|logout|sign out|pay|purchase|checkout|submit|buy|download|export|print|copy/i;
+  const els = Array.from(document.querySelectorAll('button:not([disabled]), [role="tab"], [role="button"]'));
+  const deadControls = [];
+  const discoveredLinks = [];
+  const origHref = location.href;
+  let tested = 0;
+
+  function snapshotScrolls() {
+    let sum = window.scrollX + window.scrollY;
+    for (const sc of document.querySelectorAll('*')) {
+      if (sc.scrollLeft || sc.scrollTop) sum += sc.scrollLeft + sc.scrollTop;
+    }
+    return sum;
+  }
+
+  for (const el of els) {
+    if (tested >= 8) break;
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    if (cs.display === 'none' || cs.visibility === 'hidden' || r.width < 4 || r.height < 4) continue;
+    if (el.tagName === 'BUTTON' && (el.getAttribute('type') || '').toLowerCase() === 'submit') continue;
+    const label = (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (skipWords.test(label)) continue;
+    tested++;
+
+    const urlBefore = location.href;
+    const scrollBefore = snapshotScrolls();
+    let mutations = 0;
+    const mo = new MutationObserver((m) => { mutations += m.length; });
+    mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    try { el.click(); } catch (e) {}
+    await new Promise((res) => setTimeout(res, 150));
+    mo.disconnect();
+
+    const scrollChanged = snapshotScrolls() !== scrollBefore;
+    if (location.href !== urlBefore) {
+      discoveredLinks.push(location.pathname);
+      if (location.href !== origHref) {
+        try { history.back(); await new Promise((res) => setTimeout(res, 120)); } catch (e) {}
+      }
+    } else if (mutations === 0 && !scrollChanged) {
+      deadControls.push({
+        label: label.slice(0, 60) || el.tagName.toLowerCase(),
+        selector: el.id ? '#' + el.id : el.tagName.toLowerCase()
+      });
+    }
+  }
+
+  for (const a of Array.from(document.querySelectorAll('a[href]')).slice(0, 20)) {
+    const h = a.getAttribute('href') || '';
+    if (h.startsWith('/') && !h.startsWith('//')) {
+      discoveredLinks.push(h.split('#')[0].split('?')[0] || '/');
+    }
+  }
+  return JSON.stringify({ deadControls, discoveredLinks });
+})()
+"#;
+
+/// Auto-discover Chrome / Chromium / Edge / Brave or Playwright-cached Chromium on macOS, Linux, or Windows.
+pub fn find_chrome_binary() -> Result<PathBuf, String> {
+    if let Ok(env_path) = std::env::var("BEETLE_CHROME_PATH") {
+        let p = PathBuf::from(&env_path);
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+
+    let candidates: &[&str] = &[
+        // macOS
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        // Linux
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/microsoft-edge",
+        // Windows
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    ];
+    for c in candidates {
+        let p = PathBuf::from(c);
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+
+    // Fallback: check Playwright's cached Chromium (zero Node.js needed!)
+    if let Ok(home) = std::env::var("HOME") {
+        for base in [
+            PathBuf::from(&home).join("Library/Caches/ms-playwright"),
+            PathBuf::from(&home).join(".cache/ms-playwright"),
+        ] {
+            if let Ok(entries) = fs::read_dir(&base) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with("chromium") {
+                        for rel in [
+                            "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+                            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+                            "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+                            "chrome-headless-shell-mac-x64/chrome-headless-shell",
+                            "chrome-linux/chrome",
+                            "chrome-headless-shell-linux64/chrome-headless-shell",
+                        ] {
+                            let cand = entry.path().join(rel);
+                            if cand.exists() {
+                                return Ok(cand);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Err("No Chrome/Chromium binary found. Install Chrome/Chromium or set BEETLE_CHROME_PATH.".to_string())
+}
+
+/// Zero-dependency RFC 6455 WebSocket client over `std::net::TcpStream` for local Chrome CDP (`ws://127.0.0.1`).
+struct MinimalWsClient {
+    stream: TcpStream,
+}
+
+impl MinimalWsClient {
+    fn connect(ws_url: &str) -> Result<Self, String> {
+        let parsed = Url::parse(ws_url).map_err(|e| format!("Invalid WS URL {ws_url}: {e}"))?;
+        let host = parsed.host_str().unwrap_or("127.0.0.1");
+        let port = parsed.port().unwrap_or(80);
+        let path = parsed.path();
+
+        let mut stream = TcpStream::connect((host, port))
+            .map_err(|e| format!("Failed connecting to CDP WS {host}:{port}: {e}"))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+        let handshake = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream
+            .write_all(handshake.as_bytes())
+            .map_err(|e| format!("WS handshake write failed: {e}"))?;
+
+        let mut header_buf = Vec::new();
+        let mut byte = [0u8; 1];
+        while !header_buf.ends_with(b"\r\n\r\n") {
+            stream
+                .read_exact(&mut byte)
+                .map_err(|e| format!("WS handshake read failed: {e}"))?;
+            header_buf.push(byte[0]);
+            if header_buf.len() > 8192 {
+                return Err("WS handshake header too large".to_string());
+            }
+        }
+        let header_str = String::from_utf8_lossy(&header_buf);
+        if !header_str.contains("101") {
+            return Err(format!("WS upgrade rejected: {}", header_str.lines().next().unwrap_or("")));
+        }
+
+        Ok(Self { stream })
+    }
+
+    fn send_text(&mut self, text: &str) -> Result<(), String> {
+        let payload = text.as_bytes();
+        let mask_key: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
+        let mut frame = Vec::with_capacity(payload.len() + 14);
+        frame.push(0x81); // FIN + Text
+        if payload.len() < 126 {
+            frame.push(0x80 | (payload.len() as u8));
+        } else if payload.len() < 65536 {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        } else {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask_key);
+        for (i, &b) in payload.iter().enumerate() {
+            frame.push(b ^ mask_key[i % 4]);
+        }
+        self.stream
+            .write_all(&frame)
+            .map_err(|e| format!("WS send failed: {e}"))
+    }
+
+    fn read_text(&mut self) -> Result<String, String> {
+        let mut full = Vec::new();
+        loop {
+            let mut hdr = [0u8; 2];
+            self.stream
+                .read_exact(&mut hdr)
+                .map_err(|e| format!("WS read header failed: {e}"))?;
+            let fin = (hdr[0] & 0x80) != 0;
+            let opcode = hdr[0] & 0x0f;
+            let masked = (hdr[1] & 0x80) != 0;
+            let mut len = (hdr[1] & 0x7f) as usize;
+            if len == 126 {
+                let mut b = [0u8; 2];
+                self.stream.read_exact(&mut b).map_err(|e| format!("WS len16: {e}"))?;
+                len = u16::from_be_bytes(b) as usize;
+            } else if len == 127 {
+                let mut b = [0u8; 8];
+                self.stream.read_exact(&mut b).map_err(|e| format!("WS len64: {e}"))?;
+                len = u64::from_be_bytes(b) as usize;
+            }
+            let mut mask = [0u8; 4];
+            if masked {
+                self.stream.read_exact(&mut mask).map_err(|e| format!("WS mask: {e}"))?;
+            }
+            let mut data = vec![0u8; len];
+            if len > 0 {
+                self.stream.read_exact(&mut data).map_err(|e| format!("WS payload: {e}"))?;
+            }
+            if masked {
+                for (i, b) in data.iter_mut().enumerate() {
+                    *b ^= mask[i % 4];
+                }
+            }
+            if opcode == 0x08 {
+                return Err("CDP WebSocket closed".to_string());
+            }
+            if opcode == 0x09 {
+                // Ping -> Pong
+                let mut pong = vec![0x8A, 0x80, 0, 0, 0, 0];
+                let _ = self.stream.write_all(&mut pong);
+                continue;
+            }
+            if opcode == 0x01 || opcode == 0x00 {
+                full.extend_from_slice(&data);
+                if fin {
+                    return String::from_utf8(full).map_err(|e| format!("WS UTF-8: {e}"));
+                }
+            }
+        }
+    }
+}
+
+struct ChromeGuard {
+    child: Child,
+    profile_dir: PathBuf,
+}
+
+impl Drop for ChromeGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.profile_dir);
+    }
+}
+
+struct CdpClient {
+    ws: MinimalWsClient,
+    next_id: u64,
+    failed_assets: Vec<Value>,
+    _chrome: ChromeGuard,
+}
+
+impl CdpClient {
+    fn launch() -> Result<Self, String> {
+        let bin = find_chrome_binary()?;
+        let profile_dir = std::env::temp_dir().join(format!("beetle-chrome-{}", std::process::id()));
+        let _ = fs::create_dir_all(&profile_dir);
+
+        let is_shell = bin
+            .file_name()
+            .map(|n| n.to_string_lossy().contains("headless-shell"))
+            .unwrap_or(false);
+
+        let mut cmd = Command::new(&bin);
+        if !is_shell {
+            cmd.arg("--headless=new");
+        }
+        cmd.args([
+            "--remote-debugging-port=0",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-gpu",
+            "--disable-extensions",
+            "--disable-background-networking",
+            &format!("--user-data-dir={}", profile_dir.display()),
+            "about:blank",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed spawning Chrome ({}): {e}", bin.display()))?;
+
+        let stderr = child.stderr.take().ok_or("No stderr from Chrome")?;
+        let reader = BufReader::new(stderr);
+        let mut debug_port: Option<u16> = None;
+        for line in reader.lines().take(60) {
+            if let Ok(l) = line {
+                if let Some(idx) = l.find("ws://127.0.0.1:") {
+                    let rest = &l[idx + "ws://127.0.0.1:".len()..];
+                    if let Some(slash) = rest.find('/') {
+                        if let Ok(p) = rest[..slash].parse::<u16>() {
+                            debug_port = Some(p);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let port = debug_port.ok_or("Chrome did not report a DevTools port on stderr")?;
+
+        // Discover the initial page target WebSocket URL
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let mut page_ws_url: Option<String> = None;
+        for _ in 0..10 {
+            if let Ok(resp) = client.get(format!("http://127.0.0.1:{port}/json/list")).send() {
+                if let Ok(targets) = resp.json::<Vec<Value>>() {
+                    if let Some(ws) = targets.iter().find_map(|t| {
+                        if t.get("type").and_then(|v| v.as_str()) == Some("page") {
+                            t.get("webSocketDebuggerUrl").and_then(|v| v.as_str()).map(|s| s.to_string())
+                        } else {
+                            None
+                        }
+                    }) {
+                        page_ws_url = Some(ws);
+                        break;
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        let ws_url = page_ws_url.ok_or("No CDP page target found")?;
+        let ws = MinimalWsClient::connect(&ws_url)?;
+        let mut cdp = Self {
+            ws,
+            next_id: 1,
+            failed_assets: Vec::new(),
+            _chrome: ChromeGuard { child, profile_dir },
+        };
+
+        cdp.send("Page.enable", json!({}))?;
+        cdp.send("Network.enable", json!({}))?;
+        cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": CLS_INIT_SCRIPT }))?;
+        Ok(cdp)
+    }
+
+    fn record_event(&mut self, msg: &Value) {
+        let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        if method == "Network.responseReceived" {
+            if let Some(resp) = msg.pointer("/params/response") {
+                let status = resp.get("status").and_then(|v| v.as_u64()).unwrap_or(200);
+                let url = resp.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let rtype = msg.pointer("/params/type").and_then(|v| v.as_str()).unwrap_or("asset");
+                if status >= 400 && !url.is_empty() {
+                    self.failed_assets.push(json!({ "url": url, "status": status, "type": rtype }));
+                }
+            }
+        } else if method == "Network.loadingFailed" {
+            let err = msg.pointer("/params/errorText").and_then(|v| v.as_str()).unwrap_or("loadingFailed");
+            let rtype = msg.pointer("/params/type").and_then(|v| v.as_str()).unwrap_or("asset");
+            let canceled = msg.pointer("/params/canceled").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !canceled {
+                self.failed_assets.push(json!({ "url": "(network-failed)", "status": 0, "type": rtype, "error": err }));
+            }
+        }
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let payload = json!({ "id": id, "method": method, "params": params });
+        self.ws.send_text(&payload.to_string())?;
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            let raw = self.ws.read_text()?;
+            let msg: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid CDP JSON: {e}"))?;
+            if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                if let Some(err) = msg.get("error") {
+                    return Err(format!("CDP {method} error: {err}"));
+                }
+                return Ok(msg.get("result").cloned().unwrap_or(json!({})));
+            }
+            self.record_event(&msg);
+        }
+        Err(format!("CDP {method} timed out"))
+    }
+
+    fn eval_json(&mut self, expr: &str, await_promise: bool) -> Result<Value, String> {
+        let res = self.send(
+            "Runtime.evaluate",
+            json!({
+                "expression": expr,
+                "returnByValue": true,
+                "awaitPromise": await_promise
+            }),
+        )?;
+        let s = res
+            .pointer("/result/value")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("Unexpected Runtime.evaluate result: {res}"))?;
+        serde_json::from_str(s).map_err(|e| format!("Failed parsing eval JSON: {e}"))
+    }
+
+    /// Navigate and wait deterministically for `Page.loadEventFired` (draining network events along the way).
+    fn navigate_and_wait_load(&mut self, url: &str, timeout: Duration) -> Result<(), String> {
+        self.send("Page.navigate", json!({ "url": url }))?;
+        let _ = self.ws.stream.set_read_timeout(Some(Duration::from_millis(250)));
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            match self.ws.read_text() {
+                Ok(raw) => {
+                    if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
+                        self.record_event(&msg);
+                        if msg.get("method").and_then(|v| v.as_str()) == Some("Page.loadEventFired") {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Short read timeout — continue waiting until deadline or loadEventFired
+                }
+            }
+        }
+        let _ = self.ws.stream.set_read_timeout(Some(Duration::from_secs(20)));
+        // Brief settle window for late hydration / CLS shifts
+        thread::sleep(Duration::from_millis(120));
+        Ok(())
+    }
+
+    /// Capture a PNG screenshot via CDP `Page.captureScreenshot` (pure Rust base64 decode, zero extra crates).
+    fn capture_png(&mut self, dest: &Path) -> Result<(), String> {
+        let res = self.send("Page.captureScreenshot", json!({ "format": "png" }))?;
+        let b64 = res
+            .get("data")
+            .and_then(|v| v.as_str())
+            .ok_or("CDP Page.captureScreenshot returned no data")?;
+        let bytes = decode_base64(b64)?;
+        if let Some(parent) = dest.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(dest, bytes).map_err(|e| format!("Write screenshot {} failed: {e}", dest.display()))
+    }
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return Err("Invalid base64 byte in screenshot".to_string()),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+struct StaticServerGuard {
+    stop: Arc<AtomicBool>,
+    origin: String,
+}
+
+impl Drop for StaticServerGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn mime_for(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+fn start_local_static_server(dir: &Path) -> Result<StaticServerGuard, String> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Bind static server failed: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let _ = listener.set_nonblocking(true);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = stop.clone();
+    let root = dir.to_path_buf();
+
+    thread::spawn(move || {
+        while !stop_clone.load(Ordering::Relaxed) {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                if let Ok(n) = stream.read(&mut buf) {
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let req_path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/")
+                        .split('?')
+                        .next()
+                        .unwrap_or("/");
+                    let rel = req_path.trim_start_matches('/');
+                    let mut fp = if rel.is_empty() { root.join("index.html") } else { root.join(rel) };
+                    if fp.is_dir() {
+                        fp = fp.join("index.html");
+                    }
+                    if fp.exists() && fp.is_file() {
+                        if let Ok(body) = fs::read(&fp) {
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                mime_for(&fp),
+                                body.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            let _ = stream.write_all(&body);
+                            continue;
+                        }
+                    }
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found");
+                }
+            } else {
+                thread::sleep(Duration::from_millis(15));
+            }
+        }
+    });
+
+    Ok(StaticServerGuard {
+        stop,
+        origin: format!("http://127.0.0.1:{port}"),
+    })
+}
+
+fn template_key_for(route_path: &str) -> String {
+    let segs: Vec<&str> = route_path.split('/').filter(|s| !s.is_empty()).collect();
+    match segs.len() {
+        0 => "tmpl:/".to_string(),
+        1 => format!("tmpl:/{}", segs[0]),
+        _ => format!("tmpl:/{}/:slug", segs[0]),
+    }
+}
+
+fn visual_finding(
+    rule_id: &str,
+    severity: Severity,
+    subject: &str,
+    title: String,
+    description: String,
+    route: &str,
+    selector: Option<String>,
+    observed_value: Option<Value>,
+    remediation: &str,
+    template_id: &str,
+) -> Finding {
+    create_finding(
+        rule_id,
+        severity,
+        DetectionMethod::Deterministic,
+        subject,
+        title,
+        description,
+        vec![Evidence {
+            route: Some(route.to_string()),
+            selector,
+            excerpt: None,
+            observed_value,
+            source_type: Some(SourceType::Browser),
+            source_location: None,
+            observation_id: None,
+        }],
+        vec![route.to_string()],
+        vec![],
+        vec![template_id.to_string()],
+        Some(remediation.to_string()),
+        "beetle:visual",
+    )
+}
+
+/// Run Beetle's native pure-Rust CDP visual & runtime auditor (zero Node.js, zero Playwright).
+pub fn run_native_visual_audit(
+    static_dir: Option<&Path>,
+    seed_urls: &[String],
+    max_routes: usize,
+    screenshots_dir: Option<&Path>,
+) -> Result<Vec<Finding>, String> {
+    let mut server_guard: Option<StaticServerGuard> = None;
+    let origin: String;
+    let mut queue: VecDeque<String> = VecDeque::new();
+
+    if let Some(dir) = static_dir {
+        let srv = start_local_static_server(dir)?;
+        origin = srv.origin.clone();
+        server_guard = Some(srv);
+        for entry in walkdir::WalkDir::new(dir).into_iter().flatten() {
+            if entry.file_type().is_file() && entry.path().extension().and_then(|e| e.to_str()) == Some("html") {
+                if let Ok(rel) = entry.path().strip_prefix(dir) {
+                    let mut p = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+                    if p == "/index.html" {
+                        p = "/".to_string();
+                    } else if p.ends_with("/index.html") {
+                        p.truncate(p.len() - "/index.html".len());
+                    }
+                    if !queue.contains(&p) {
+                        queue.push_back(p);
+                    }
+                }
+            }
+        }
+        if queue.is_empty() {
+            queue.push_back("/".to_string());
+        }
+    } else if let Some(first) = seed_urls.first() {
+        let parsed = Url::parse(first).map_err(|e| format!("Invalid URL {first}: {e}"))?;
+        origin = match parsed.port() {
+            Some(p) => format!("{}://{}:{p}", parsed.scheme(), parsed.host_str().unwrap_or("")),
+            None => format!("{}://{}", parsed.scheme(), parsed.host_str().unwrap_or("")),
+        };
+        for u in seed_urls {
+            if let Ok(pu) = Url::parse(u) {
+                let p = if pu.path().is_empty() { "/" } else { pu.path() }.to_string();
+                if !queue.contains(&p) {
+                    queue.push_back(p);
+                }
+            }
+        }
+    } else {
+        return Err("Provide either a static directory or --url for `beetle visual`.".to_string());
+    }
+
+    let mut cdp = CdpClient::launch()?;
+    let mut findings = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut component_styles: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+
+    while let Some(route_path) = queue.pop_front() {
+        if visited.len() >= max_routes {
+            break;
+        }
+        if !visited.insert(route_path.clone()) {
+            continue;
+        }
+        let tmpl = template_key_for(&route_path);
+        let target_url = format!("{origin}{route_path}");
+        cdp.failed_assets.clear();
+
+        // 1. Navigate at desktop viewport and wait deterministically for Page.loadEventFired
+        let _ = cdp.send(
+            "Emulation.setDeviceMetricsOverride",
+            json!({ "width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": false }),
+        );
+        let _ = cdp.navigate_and_wait_load(&target_url, Duration::from_secs(12));
+
+        // 2. Runtime assets, fonts, broken images, computed styles, CLS
+        let rt = cdp.eval_json(RUNTIME_AUDIT_JS, true).unwrap_or(json!({}));
+
+        for asset in cdp.failed_assets.iter().take(20) {
+            let a_url = asset.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            if a_url == target_url {
+                continue;
+            }
+            let status = asset.get("status").and_then(|v| v.as_u64()).unwrap_or(0);
+            let rtype = asset.get("type").and_then(|v| v.as_str()).unwrap_or("asset");
+            findings.push(visual_finding(
+                "failed_runtime_asset",
+                Severity::P1,
+                &format!("{route_path}::{a_url}"),
+                format!("Failed runtime {rtype} asset ({status}) on {route_path}"),
+                format!("Browser failed to load {rtype} {a_url} (status={status}) on {route_path}."),
+                &route_path,
+                None,
+                Some(asset.clone()),
+                "Fix the broken CDN/asset URL, CORS headers, or build asset path.",
+                &tmpl,
+            ));
+        }
+
+        if let Some(fonts) = rt.get("failedFonts").and_then(|v| v.as_array()) {
+            for f in fonts {
+                let fam = f.get("family").and_then(|v| v.as_str()).unwrap_or("unknown");
+                findings.push(visual_finding(
+                    "failed_webfont_load",
+                    Severity::P2,
+                    &format!("{route_path}::font::{fam}"),
+                    format!("Webfont \"{fam}\" failed to load on {route_path}"),
+                    format!("@font-face \"{fam}\" reported status=\"error\" in document.fonts."),
+                    &route_path,
+                    None,
+                    Some(f.clone()),
+                    "Verify font URL, CORS headers, and WOFF2 preload paths.",
+                    &tmpl,
+                ));
+            }
+        }
+
+        if let Some(imgs) = rt.get("brokenImages").and_then(|v| v.as_array()) {
+            for img in imgs {
+                let src = img.get("src").and_then(|v| v.as_str()).unwrap_or("");
+                let sel = img.get("selector").and_then(|v| v.as_str()).map(|s| s.to_string());
+                findings.push(visual_finding(
+                    "broken_runtime_image",
+                    Severity::P1,
+                    &format!("{route_path}::img::{src}"),
+                    format!("Broken rendered image (naturalWidth=0) on {route_path}"),
+                    format!("Image \"{src}\" finished loading with naturalWidth === 0 on {route_path}."),
+                    &route_path,
+                    sel,
+                    Some(img.clone()),
+                    "Ensure the image URL returns HTTP 200 with a valid image payload.",
+                    &tmpl,
+                ));
+            }
+        }
+
+        if let Some(styles_obj) = rt.get("styles").and_then(|v| v.as_object()) {
+            for (comp, sig) in styles_obj {
+                if let Some(sig_str) = sig.as_str() {
+                    component_styles
+                        .entry(comp.clone())
+                        .or_default()
+                        .push((route_path.clone(), tmpl.clone(), sig_str.to_string()));
+                }
+            }
+        }
+
+        let cls_val = rt.pointer("/cls/value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if cls_val > 0.10 {
+            let sev = if cls_val > 0.25 { Severity::P1 } else { Severity::P2 };
+            findings.push(visual_finding(
+                "high_layout_shift",
+                sev,
+                &format!("{route_path}::cls"),
+                format!("High Cumulative Layout Shift (CLS={cls_val:.3}) on {route_path}"),
+                format!("Initial load CLS was {cls_val:.3} (thresholds: 0.10 good, 0.25 poor)."),
+                &route_path,
+                Some("body".to_string()),
+                rt.get("cls").cloned(),
+                "Set explicit width/height or aspect-ratio on images/embeds and reserve space for async banners.",
+                &tmpl,
+            ));
+        }
+
+        // 3. Multi-viewport responsive layout audit (Desktop, Tablet, Mobile)
+        for &(vp_name, w, h) in &VIEWPORTS {
+            let _ = cdp.send(
+                "Emulation.setDeviceMetricsOverride",
+                json!({ "width": w, "height": h, "deviceScaleFactor": 1, "mobile": w < 600 }),
+            );
+            thread::sleep(Duration::from_millis(80));
+            let resp = cdp.eval_json(RESPONSIVE_AUDIT_JS, false).unwrap_or(json!({}));
+
+            if let Some(ss_dir) = screenshots_dir {
+                let slug: String = route_path
+                    .trim_matches('/')
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect();
+                let name = if slug.is_empty() { "home".to_string() } else { slug };
+                let _ = cdp.capture_png(&ss_dir.join(format!("{name}-{vp_name}.png")));
+            }
+
+            let overflow_px = resp.get("overflowPx").and_then(|v| v.as_i64()).unwrap_or(0);
+            if overflow_px > 2 {
+                findings.push(visual_finding(
+                    "responsive_horizontal_overflow",
+                    Severity::P1,
+                    &format!("{route_path}::overflow::{vp_name}"),
+                    format!("Horizontal overflow (+{overflow_px}px) at {vp_name} ({w}x{h}) on {route_path}"),
+                    format!("Page overflows viewport horizontally by {overflow_px}px at {w}x{h}."),
+                    &route_path,
+                    Some("html".to_string()),
+                    Some(json!({ "viewport": vp_name, "overflowPx": overflow_px })),
+                    "Replace fixed pixel widths with responsive CSS (max-width: 100%, flex-wrap, grid minmax).",
+                    &tmpl,
+                ));
+            }
+            if let Some(clips) = resp.get("clipped").and_then(|v| v.as_array()) {
+                for c in clips {
+                    let sel = c.get("selector").and_then(|v| v.as_str()).unwrap_or("element");
+                    let txt = c.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    let ov = c.get("overflowPx").and_then(|v| v.as_i64()).unwrap_or(0);
+                    findings.push(visual_finding(
+                        "responsive_text_clipping",
+                        Severity::P2,
+                        &format!("{route_path}::clip::{vp_name}::{sel}"),
+                        format!("Clipped text \"{txt}\" (+{ov}px) at {vp_name} on {route_path}"),
+                        format!("Element {sel} clips text horizontally by {ov}px under overflow:hidden at {w}x{h}."),
+                        &route_path,
+                        Some(sel.to_string()),
+                        Some(c.clone()),
+                        "Allow wrapping (overflow-wrap: anywhere) or adjust container width at this breakpoint.",
+                        &tmpl,
+                    ));
+                }
+            }
+            if let Some(ovs) = resp.get("overlaps").and_then(|v| v.as_array()) {
+                for ov in ovs {
+                    let a = ov.get("a").and_then(|v| v.as_str()).unwrap_or("el");
+                    let b = ov.get("b").and_then(|v| v.as_str()).unwrap_or("el");
+                    let pct = ov.get("overlapPct").and_then(|v| v.as_u64()).unwrap_or(0);
+                    findings.push(visual_finding(
+                        "responsive_element_overlap",
+                        Severity::P1,
+                        &format!("{route_path}::overlap::{vp_name}::{a}::{b}"),
+                        format!("Overlapping interactive controls ({a} & {b}, {pct}%) at {vp_name} on {route_path}"),
+                        format!("Interactive controls {a} and {b} overlap by {pct}% at {w}x{h}."),
+                        &route_path,
+                        Some(a.to_string()),
+                        Some(ov.clone()),
+                        "Fix flex/grid spacing or absolute positioning so controls do not collide at smaller viewports.",
+                        &tmpl,
+                    ));
+                }
+            }
+        }
+
+        // 4. Dead interaction detection + JS-driven route discovery
+        let _ = cdp.send(
+            "Emulation.setDeviceMetricsOverride",
+            json!({ "width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": false }),
+        );
+        let inter = cdp.eval_json(INTERACTION_AUDIT_JS, true).unwrap_or(json!({}));
+        if let Some(dead) = inter.get("deadControls").and_then(|v| v.as_array()) {
+            for d in dead {
+                let lbl = d.get("label").and_then(|v| v.as_str()).unwrap_or("button");
+                let sel = d.get("selector").and_then(|v| v.as_str()).unwrap_or("button");
+                findings.push(visual_finding(
+                    "dead_interactive_control",
+                    Severity::P1,
+                    &format!("{route_path}::dead::{sel}"),
+                    format!("Dead interactive control \"{lbl}\" on {route_path}"),
+                    format!("Clicking \"{lbl}\" ({sel}) produced zero DOM mutations and zero URL changes."),
+                    &route_path,
+                    Some(sel.to_string()),
+                    Some(d.clone()),
+                    "Wire up the click handler / state update or remove the non-functional control.",
+                    &tmpl,
+                ));
+            }
+        }
+        if let Some(links) = inter.get("discoveredLinks").and_then(|v| v.as_array()) {
+            for l in links {
+                if let Some(p) = l.as_str() {
+                    if !visited.contains(p) && !queue.iter().any(|q| q == p) {
+                        queue.push_back(p.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Cross-route computed-style CSS consistency audit
+    for (comp, samples) in &component_styles {
+        if samples.len() < 3 {
+            continue;
+        }
+        let mut freq: BTreeMap<&str, usize> = BTreeMap::new();
+        for (_, _, sig) in samples {
+            *freq.entry(sig.as_str()).or_insert(0) += 1;
+        }
+        if let Some((&dom_sig, &dom_cnt)) = freq.iter().max_by_key(|(_, &c)| c) {
+            if (dom_cnt as f64 / samples.len() as f64) >= 0.6 {
+                for (route_p, tmpl_id, sig) in samples {
+                    if sig != dom_sig {
+                        findings.push(visual_finding(
+                            "computed_style_outlier",
+                            Severity::P2,
+                            &format!("{route_p}::style::{comp}"),
+                            format!("Computed CSS outlier on <{comp}> at {route_p}"),
+                            format!("<{comp}> on {route_p} renders as \"{sig}\", diverging from the site majority \"{dom_sig}\" ({dom_cnt}/{} routes).", samples.len()),
+                            route_p,
+                            Some(comp.clone()),
+                            Some(json!({ "observed": sig, "expected": dom_sig })),
+                            &format!("Align <{comp}> typography/surface tokens on {route_p} with the shared design system."),
+                            tmpl_id,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    drop(server_guard);
+    Ok(findings)
+}

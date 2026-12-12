@@ -37,6 +37,10 @@ fn rule_meta(rule_id: &str) -> (&'static str, &'static str) {
             "Broken Links, Anchors & Static Assets",
             "Broken internal links, missing #fragment targets, missing static assets, and 4xx/5xx pages frustrate visitors, leak internal PageRank, and waste search crawl budget.",
         ),
+        "broken_runtime_image" | "failed_runtime_asset" | "failed_webfont_load" => (
+            "Runtime Assets, CDNs & Webfonts",
+            "Failed external CDN requests, broken @font-face loads, and unloaded images (naturalWidth === 0) break page rendering in real browsers.",
+        ),
         "html_duplicate_id" => (
             "HTML & Markup Quality",
             "Duplicate HTML id attributes break DOM queries, fragment anchor navigation, and screen-reader label bindings.",
@@ -57,9 +61,21 @@ fn rule_meta(rule_id: &str) -> (&'static str, &'static str) {
             "HTTP Security Headers",
             "Missing HSTS, X-Content-Type-Options, or clickjacking protection weakens transport and browser security posture.",
         ),
-        "homepage_soft_404" | "unstyled_shared_chrome" | "missing_shared_footer" | "nav_set_divergence" | "template_artifact_leak" | "ssr_empty_state_leak" | "color_token_sprawl" => (
+        "homepage_soft_404" | "unstyled_shared_chrome" | "missing_shared_footer" | "nav_set_divergence" | "template_artifact_leak" | "ssr_empty_state_leak" | "thin_content_page" | "color_token_sprawl" | "computed_style_outlier" => (
             "Template, Layout & Visual Integrity",
-            "Broken templates, unstyled nav bars, soft-404 fallbacks, or ghost-town empty states immediately destroy first-time visitor trust.",
+            "Broken templates, thin/empty shells, unstyled nav bars, computed-style outliers, or soft-404 fallbacks immediately erode visitor trust.",
+        ),
+        "dead_interactive_control" => (
+            "Runtime Interactivity & Dead Controls",
+            "Visible buttons, tabs, or toggles that trigger zero DOM, URL, or network state changes trap users in broken workflows.",
+        ),
+        "high_layout_shift" => (
+            "Layout Stability (CLS)",
+            "Cumulative Layout Shift (CLS) causes buttons and text to jump while loading, hurting Core Web Vitals rankings and causing mis-clicks.",
+        ),
+        "responsive_horizontal_overflow" | "responsive_text_clipping" | "responsive_element_overlap" => (
+            "Responsive Layout & Viewport Integrity",
+            "Horizontal overflow, clipped text, or overlapping controls across desktop/tablet/mobile viewports break usability on smaller screens.",
         ),
         "missing_main_landmark" | "skipped_heading_levels" | "unlabeled_form_control" | "label_content_name_mismatch" => (
             "Accessibility & Semantic Structure",

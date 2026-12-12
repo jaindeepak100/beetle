@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 #[derive(Parser)]
-#[command(name = "beetle", version = "0.2.1", about = "Open-source Website Integrity Engine (Rust)")]
+#[command(name = "beetle", version = "0.3.0", about = "Open-source Website Integrity Engine (Rust)")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -61,6 +61,32 @@ enum Commands {
         render_cmd: Option<String>,
         #[arg(long)]
         librecrawl_json: Option<String>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        sarif: bool,
+        #[arg(long)]
+        junit: bool,
+        #[arg(long)]
+        agent: bool,
+    },
+    /// Run native pure-Rust CDP visual & runtime checks (JS route discovery, live assets/fonts, dead buttons, computed CSS, CLS, multi-viewport responsive)
+    Visual {
+        dir: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        base_url: Option<String>,
+        #[arg(long)]
+        allow_localhost: bool,
+        #[arg(long)]
+        max_routes: Option<usize>,
+        #[arg(long)]
+        screenshots: Option<PathBuf>,
+        #[arg(long)]
+        visual_cmd: Option<String>,
         #[arg(long)]
         json: bool,
         #[arg(long)]
@@ -236,11 +262,64 @@ fail_on_regression = true
             if let Some(lc) = librecrawl_json {
                 cfg.librecrawl_json_path = Some(lc);
             }
-            let opts = LiveOptions { crawl, max_depth };
+            let opts = LiveOptions { crawl, max_depth, screenshots_dir: None };
             match run_beetle_with_live("live", &cfg, &urls, &opts) {
                 Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent),
                 Err(e) => {
                     eprintln!("Beetle error: {e}");
+                    process::exit(1);
+                }
+            }
+        }
+        Commands::Visual {
+            dir,
+            url,
+            config,
+            base_url,
+            allow_localhost,
+            max_routes,
+            screenshots,
+            visual_cmd,
+            json,
+            sarif,
+            junit,
+            agent,
+        } => {
+            let urls: Vec<String> = url
+                .as_deref()
+                .map(|u| {
+                    u.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let effective_base = base_url.or_else(|| {
+                urls.first()
+                    .and_then(|u| beetle_qa::derive_origin_from_url(u))
+            });
+            let mut cfg = load_and_override(config, dir, effective_base, None, max_routes);
+            cfg.allow_localhost = allow_localhost;
+            if let Some(vc) = visual_cmd {
+                if !cfg.plugins.contains(&vc) {
+                    cfg.plugins.push(vc);
+                }
+            }
+            let opts = LiveOptions {
+                crawl: false,
+                max_depth: 1,
+                screenshots_dir: screenshots,
+            };
+            let res = run_beetle_with_live("visual", &cfg, &urls, &opts);
+            match res {
+                Ok(r) => {
+                    emit_report(&r.report, &cfg, json, sarif, junit, agent);
+                    if !r.report.passed {
+                        process::exit(2);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Beetle visual error: {e}");
                     process::exit(1);
                 }
             }

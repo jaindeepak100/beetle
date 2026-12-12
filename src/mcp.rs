@@ -94,7 +94,7 @@ impl McpSessionCache {
                         || u.contains("://[::1]")
                 });
                 cfg.allow_localhost = allow_localhost_arg.unwrap_or(is_local);
-                run_beetle_with_live("live", &cfg, &urls, &LiveOptions { crawl, max_depth })?
+                run_beetle_with_live("live", &cfg, &urls, &LiveOptions { crawl, max_depth, screenshots_dir: None })?
             } else {
                 run_beetle("fast", &cfg, &[])?
             };
