@@ -368,7 +368,7 @@ pub fn format_sarif(report: &GateReport) -> String {
             "tool": {
                 "driver": {
                     "name": "Beetle Website Integrity Engine",
-                    "version": "0.2.0",
+                    "version": "0.2.1",
                     "informationUri": "https://github.com/jaindeepak100/beetle",
                     "rules": rules_map.into_values().collect::<Vec<_>>(),
                 }

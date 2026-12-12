@@ -140,7 +140,7 @@ pub fn handle_mcp_request_with_cache(req: &Value, cache: &mut McpSessionCache) -
                 },
                 "serverInfo": {
                     "name": "beetle",
-                    "version": "0.2.0"
+                    "version": "0.2.1"
                 }
             }
         })),

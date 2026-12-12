@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 #[derive(Parser)]
-#[command(name = "beetle", version = "0.2.0", about = "Open-source Website Integrity Engine (Rust)")]
+#[command(name = "beetle", version = "0.2.1", about = "Open-source Website Integrity Engine (Rust)")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
