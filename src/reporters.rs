@@ -41,9 +41,17 @@ fn rule_meta(rule_id: &str) -> (&'static str, &'static str) {
             "HTML & Markup Quality",
             "Duplicate HTML id attributes break DOM queries, fragment anchor navigation, and screen-reader label bindings.",
         ),
-        "redirect_canonical_loop" | "duplicate_h1" | "duplicate_title" | "missing_title" | "missing_h1" | "noindex_in_sitemap" => (
-            "SEO Structure & Metadata",
-            "Conflicting canonicals, duplicate titles/H1s, or noindex sitemap URLs cause keyword cannibalization and waste Googlebot crawl budget.",
+        "redirect_canonical_loop" | "duplicate_h1" | "duplicate_title" | "missing_title" | "missing_h1" | "noindex_in_sitemap" | "robots_blocks_sitemap_url" | "title_too_long" | "missing_meta_description" | "description_too_long" | "missing_open_graph" => (
+            "SEO Structure, Crawlability & Metadata",
+            "Conflicting canonicals, robots/sitemap contradictions, duplicate or missing meta tags, and missing OpenGraph cards hurt SERP rankings and social CTR.",
+        ),
+        "orphan_route" | "excessive_click_depth" => (
+            "Internal Link Topology & Discovery",
+            "Orphan pages and deeply buried routes receive minimal internal PageRank and are frequently ignored by search engine crawlers.",
+        ),
+        "missing_security_headers" => (
+            "HTTP Security Headers",
+            "Missing HSTS, X-Content-Type-Options, or clickjacking protection weakens transport and browser security posture.",
         ),
         "homepage_soft_404" | "unstyled_shared_chrome" | "missing_shared_footer" | "nav_set_divergence" | "template_artifact_leak" | "ssr_empty_state_leak" | "color_token_sprawl" => (
             "Template, Layout & Visual Integrity",

@@ -81,6 +81,12 @@ pub struct RouteNode {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub robots: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub og_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub og_image: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub response_headers: BTreeMap<String, String>,
     pub h1s: Vec<String>,
     pub template_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -1,8 +1,11 @@
 use crate::config::BeetleConfig;
+use crate::ingest::parse_robots_disallow;
 use crate::ir::{
     create_finding, normalize_route_path, DetectionMethod, Evidence, Finding, Severity, SiteGraph,
+    SourceType,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs;
 use std::path::Path;
 
 fn is_noindex(robots: Option<&str>) -> bool {
@@ -297,6 +300,161 @@ pub fn check(
             }
             if let Some(t) = &route.title {
                 title_index.entry(t.clone()).or_default().push(route.path.clone());
+                if t.chars().count() > 65 {
+                    findings.push(create_finding(
+                        "title_too_long",
+                        Severity::P3,
+                        DetectionMethod::Deterministic,
+                        &format!("{}::title-len", route.id),
+                        format!("Long <title> ({} chars) on {}", t.chars().count(), route.path),
+                        format!("Title on {} exceeds 65 characters and may truncate in search results.", route.path),
+                        vec![Evidence {
+                            route: Some(route.path.clone()),
+                            selector: Some("title".to_string()),
+                            excerpt: Some(t.clone()),
+                            observed_value: Some(serde_json::json!(t.chars().count())),
+                            source_type: Some(route.source_type),
+                            source_location: route.source_location.clone(),
+                            observation_id: None,
+                        }],
+                        vec![route.path.clone()],
+                        vec![],
+                        vec![route.template_id.clone()],
+                        Some("Keep <title> tags concise (<= 65 characters) so they do not truncate in SERPs.".to_string()),
+                        "beetle:structural",
+                    ));
+                }
+            }
+
+            if route.description.is_none() {
+                findings.push(create_finding(
+                    "missing_meta_description",
+                    Severity::P2,
+                    DetectionMethod::Deterministic,
+                    &format!("{}::meta-desc", route.id),
+                    format!("Missing meta description on {}", route.path),
+                    format!("Indexable route {} has no <meta name=\"description\"> tag.", route.path),
+                    vec![Evidence {
+                        route: Some(route.path.clone()),
+                        selector: Some("meta[name='description']".to_string()),
+                        excerpt: None,
+                        observed_value: None,
+                        source_type: Some(route.source_type),
+                        source_location: route.source_location.clone(),
+                        observation_id: None,
+                    }],
+                    vec![route.path.clone()],
+                    vec![],
+                    vec![route.template_id.clone()],
+                    Some("Add a concise 120–160 character <meta name=\"description\"> summarizing the page.".to_string()),
+                    "beetle:structural",
+                ));
+            } else if let Some(desc) = &route.description {
+                if desc.chars().count() > 165 {
+                    findings.push(create_finding(
+                        "description_too_long",
+                        Severity::P3,
+                        DetectionMethod::Deterministic,
+                        &format!("{}::desc-len", route.id),
+                        format!("Long meta description ({} chars) on {}", desc.chars().count(), route.path),
+                        format!("Meta description on {} exceeds 165 characters.", route.path),
+                        vec![Evidence {
+                            route: Some(route.path.clone()),
+                            selector: Some("meta[name='description']".to_string()),
+                            excerpt: Some(desc.chars().take(180).collect()),
+                            observed_value: Some(serde_json::json!(desc.chars().count())),
+                            source_type: Some(route.source_type),
+                            source_location: route.source_location.clone(),
+                            observation_id: None,
+                        }],
+                        vec![route.path.clone()],
+                        vec![],
+                        vec![route.template_id.clone()],
+                        Some("Trim <meta name=\"description\"> to <= 160 characters for clean search snippets.".to_string()),
+                        "beetle:structural",
+                    ));
+                }
+            }
+
+            if route.og_title.is_none() || route.og_image.is_none() {
+                let mut missing = Vec::new();
+                if route.og_title.is_none() {
+                    missing.push("og:title");
+                }
+                if route.og_image.is_none() {
+                    missing.push("og:image");
+                }
+                findings.push(create_finding(
+                    "missing_open_graph",
+                    Severity::P3,
+                    DetectionMethod::Deterministic,
+                    &format!("{}::og", route.id),
+                    format!("Missing OpenGraph tags ({}) on {}", missing.join(", "), route.path),
+                    format!("Indexable route {} is missing social-share OpenGraph metadata: {}.", route.path, missing.join(", ")),
+                    vec![Evidence {
+                        route: Some(route.path.clone()),
+                        selector: Some("meta[property^='og:']".to_string()),
+                        excerpt: None,
+                        observed_value: Some(serde_json::json!(missing)),
+                        source_type: Some(route.source_type),
+                        source_location: route.source_location.clone(),
+                        observation_id: None,
+                    }],
+                    vec![route.path.clone()],
+                    vec![],
+                    vec![route.template_id.clone()],
+                    Some("Add og:title and og:image meta tags so shared links render rich preview cards.".to_string()),
+                    "beetle:structural",
+                ));
+            }
+        }
+
+        // 5b. Live HTTP security headers check
+        if route.source_type == SourceType::Live
+            && route.status_code == Some(200)
+            && !route.response_headers.is_empty()
+        {
+            let mut missing_hdrs = Vec::new();
+            if !route.response_headers.contains_key("x-content-type-options") {
+                missing_hdrs.push("X-Content-Type-Options");
+            }
+            let has_frame_guard = route.response_headers.contains_key("x-frame-options")
+                || route
+                    .response_headers
+                    .get("content-security-policy")
+                    .map(|v| v.to_ascii_lowercase().contains("frame-ancestors"))
+                    .unwrap_or(false);
+            if !has_frame_guard {
+                missing_hdrs.push("X-Frame-Options / CSP frame-ancestors");
+            }
+            if route.url.starts_with("https://")
+                && !route.response_headers.contains_key("strict-transport-security")
+            {
+                missing_hdrs.push("Strict-Transport-Security");
+            }
+            if !missing_hdrs.is_empty() {
+                findings.push(create_finding(
+                    "missing_security_headers",
+                    Severity::P2,
+                    DetectionMethod::Deterministic,
+                    &format!("{}::sec-hdrs", route.id),
+                    format!("Missing HTTP security header(s) ({}) on {}", missing_hdrs.join(", "), route.path),
+                    format!("Live response for {} omitted standard security headers: {}.", route.url, missing_hdrs.join(", ")),
+                    vec![Evidence {
+                        route: Some(route.path.clone()),
+                        selector: None,
+                        excerpt: None,
+                        observed_value: Some(serde_json::json!(missing_hdrs)),
+                        source_type: Some(route.source_type),
+                        source_location: route.source_location.clone(),
+                        observation_id: None,
+                    }],
+                    vec![route.path.clone()],
+                    vec![],
+                    vec![route.template_id.clone()],
+                    Some("Configure X-Content-Type-Options: nosniff, X-Frame-Options (or CSP frame-ancestors), and HSTS on your edge/CDN.".to_string()),
+                    "beetle:structural",
+                ));
             }
         }
     }
@@ -406,6 +564,131 @@ pub fn check(
                     Some("Remove noindex pages from sitemap XML so crawlers do not waste crawl budget.".to_string()),
                     "beetle:structural",
                 ));
+            }
+        }
+
+        // 7b. robots.txt Disallow blocking sitemap URLs
+        if let Some(root) = static_root {
+            let robots_path = root.join("robots.txt");
+            if robots_path.exists() {
+                if let Ok(robots_txt) = fs::read_to_string(&robots_path) {
+                    let disallows = parse_robots_disallow(&robots_txt);
+                    if !disallows.is_empty() {
+                        for sm_path in &sitemap_paths {
+                            if let Some(rule) = disallows.iter().find(|d| {
+                                *d == "/" || sm_path.starts_with(d.as_str())
+                            }) {
+                                findings.push(create_finding(
+                                    "robots_blocks_sitemap_url",
+                                    Severity::P1,
+                                    DetectionMethod::Deterministic,
+                                    &format!("robots::{sm_path}"),
+                                    format!("robots.txt blocks sitemap URL {sm_path} (Disallow: {rule})"),
+                                    format!("Route {sm_path} is submitted in sitemap XML but disallowed by robots.txt rule \"Disallow: {rule}\"."),
+                                    vec![Evidence {
+                                        route: Some(sm_path.clone()),
+                                        selector: Some("robots.txt".to_string()),
+                                        excerpt: Some(format!("Disallow: {rule}")),
+                                        observed_value: Some(serde_json::json!(rule)),
+                                        source_type: Some(SourceType::Build),
+                                        source_location: None,
+                                        observation_id: None,
+                                    }],
+                                    vec![sm_path.clone()],
+                                    vec![],
+                                    vec![],
+                                    Some("Remove the blocked URL from sitemap XML or relax the conflicting robots.txt Disallow rule.".to_string()),
+                                    "beetle:structural",
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 8. Orphan routes & click-depth (>3 clicks from "/")
+    if graph.routes.len() >= 3 && graph.routes.values().any(|r| r.path == "/") {
+        let mut adj: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for r in graph.routes.values() {
+            let targets: Vec<String> = r
+                .outgoing_links
+                .iter()
+                .map(|href| normalize_route_path(href, &graph.base_url))
+                .collect();
+            adj.insert(r.path.clone(), targets);
+        }
+        let mut depths: BTreeMap<String, usize> = BTreeMap::new();
+        let mut q = VecDeque::new();
+        depths.insert("/".to_string(), 0);
+        q.push_back("/".to_string());
+        while let Some(cur) = q.pop_front() {
+            let d = depths[&cur];
+            if let Some(neighbors) = adj.get(&cur) {
+                for nxt in neighbors {
+                    if known_paths.contains(nxt) && !depths.contains_key(nxt) {
+                        depths.insert(nxt.clone(), d + 1);
+                        q.push_back(nxt.clone());
+                    }
+                }
+            }
+        }
+
+        for route in graph.routes.values() {
+            if route.path == "/" || is_noindex(route.robots.as_deref()) {
+                continue;
+            }
+            match depths.get(&route.path) {
+                None if route.incoming_links.is_empty() => {
+                    findings.push(create_finding(
+                        "orphan_route",
+                        Severity::P2,
+                        DetectionMethod::Deterministic,
+                        &format!("{}::orphan", route.id),
+                        format!("Orphan route with zero incoming internal links: {}", route.path),
+                        format!("Indexable route {} is unreachable from / and has no incoming internal links.", route.path),
+                        vec![Evidence {
+                            route: Some(route.path.clone()),
+                            selector: None,
+                            excerpt: None,
+                            observed_value: Some(serde_json::json!(0)),
+                            source_type: Some(route.source_type),
+                            source_location: route.source_location.clone(),
+                            observation_id: None,
+                        }],
+                        vec![route.path.clone()],
+                        vec![],
+                        vec![route.template_id.clone()],
+                        Some("Link to this route from a relevant hub, nav menu, or related-pages section so crawlers and users can discover it.".to_string()),
+                        "beetle:structural",
+                    ));
+                }
+                Some(&d) if d > 3 => {
+                    findings.push(create_finding(
+                        "excessive_click_depth",
+                        Severity::P3,
+                        DetectionMethod::Deterministic,
+                        &format!("{}::depth", route.id),
+                        format!("Deep click depth ({d} clicks from /) on {}", route.path),
+                        format!("Route {} requires {d} internal link hops from the homepage (recommended <= 3).", route.path),
+                        vec![Evidence {
+                            route: Some(route.path.clone()),
+                            selector: None,
+                            excerpt: None,
+                            observed_value: Some(serde_json::json!(d)),
+                            source_type: Some(route.source_type),
+                            source_location: route.source_location.clone(),
+                            observation_id: None,
+                        }],
+                        vec![route.path.clone()],
+                        vec![],
+                        vec![route.template_id.clone()],
+                        Some("Add hub links or breadcrumbs to bring key pages within 3 clicks of the homepage.".to_string()),
+                        "beetle:structural",
+                    ));
+                }
+                _ => {}
             }
         }
     }

@@ -15,6 +15,10 @@ static SEL_META_DESC: Lazy<Selector> =
     Lazy::new(|| Selector::parse("meta[name=\"description\"]").unwrap());
 static SEL_META_ROBOTS: Lazy<Selector> =
     Lazy::new(|| Selector::parse("meta[name=\"robots\"]").unwrap());
+static SEL_OG_TITLE: Lazy<Selector> =
+    Lazy::new(|| Selector::parse("meta[property=\"og:title\"]").unwrap());
+static SEL_OG_IMAGE: Lazy<Selector> =
+    Lazy::new(|| Selector::parse("meta[property=\"og:image\"]").unwrap());
 static SEL_CANONICAL: Lazy<Selector> =
     Lazy::new(|| Selector::parse("link[rel=\"canonical\"]").unwrap());
 static SEL_STYLESHEET: Lazy<Selector> =
@@ -447,6 +451,20 @@ pub fn extract_page_compiled(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let og_title = doc
+        .select(&SEL_OG_TITLE)
+        .next()
+        .and_then(|el| el.value().attr("content"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let og_image = doc
+        .select(&SEL_OG_IMAGE)
+        .next()
+        .and_then(|el| el.value().attr("content"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let canonical_url = doc
         .select(&SEL_CANONICAL)
         .next()
@@ -831,6 +849,9 @@ pub fn extract_page_compiled(
             title,
             description,
             robots,
+            og_title,
+            og_image,
+            response_headers: page.response_headers.clone(),
             h1s,
             template_id: tmpl_id,
             status_code: page.status_code,

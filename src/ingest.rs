@@ -2,7 +2,7 @@ use crate::ir::{normalize_route_path, SourceLocation, SourceType};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -23,7 +23,30 @@ pub struct PagePayload {
     pub source_type: SourceType,
     pub status_code: Option<u16>,
     pub redirect_chain: Vec<String>,
+    pub response_headers: BTreeMap<String, String>,
     pub source_location: Option<SourceLocation>,
+}
+
+/// Parse `Disallow:` path prefixes for `User-agent: *` from a `robots.txt` file.
+pub fn parse_robots_disallow(content: &str) -> Vec<String> {
+    let mut disallows = Vec::new();
+    let mut in_wildcard = false;
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "user-agent" {
+                in_wildcard = val == "*";
+            } else if key == "disallow" && in_wildcard && !val.is_empty() {
+                disallows.push(val.to_string());
+            }
+        }
+    }
+    disallows
 }
 
 pub fn is_blocked_ip(ip: IpAddr, allow_localhost: bool) -> bool {
@@ -218,6 +241,7 @@ pub fn read_static_page(root: &Path, file: &Path, base_url: &str) -> Option<Page
         source_type: SourceType::Build,
         status_code: Some(200),
         redirect_chain: Vec::new(),
+        response_headers: BTreeMap::new(),
         source_location: Some(SourceLocation {
             kind: "artifact".to_string(),
             file: Some(rel_file),
@@ -259,6 +283,12 @@ pub fn fetch_safe_live_page(
                 continue;
             }
         }
+        let mut response_headers = BTreeMap::new();
+        for (name, val) in resp.headers() {
+            if let Ok(v) = val.to_str() {
+                response_headers.insert(name.as_str().to_ascii_lowercase(), v.to_string());
+            }
+        }
         let html = resp
             .text()
             .map_err(|e| format!("Failed reading body for {current}: {e}"))?;
@@ -275,6 +305,7 @@ pub fn fetch_safe_live_page(
             source_type: SourceType::Live,
             status_code: Some(status),
             redirect_chain,
+            response_headers,
             source_location: Some(SourceLocation {
                 kind: "route".to_string(),
                 file: None,
@@ -408,6 +439,7 @@ pub fn render_with_external_cmd(
         source_type: SourceType::Browser,
         status_code: Some(200),
         redirect_chain: Vec::new(),
+        response_headers: BTreeMap::new(),
         source_location: Some(SourceLocation {
             kind: "route".to_string(),
             file: None,

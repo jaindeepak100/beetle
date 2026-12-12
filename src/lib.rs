@@ -125,6 +125,7 @@ pub fn run_beetle_with_live(
                         source_type: ir::SourceType::Live,
                         status_code: Some(599),
                         redirect_chain: Vec::new(),
+                        response_headers: BTreeMap::new(),
                         source_location: None,
                     };
                     let c = extract_page_compiled(&synth, config, &compiled_rules);

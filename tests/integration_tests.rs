@@ -484,3 +484,70 @@ fn tier1_dns_pinning_and_external_csr_render_cmd() {
     assert!(payload.html.contains("<h1>Hydrated SPA</h1>"));
     assert_eq!(payload.path, "/app");
 }
+
+
+#[test]
+fn tier2_orphan_click_depth_meta_og_and_robots_sitemap_parity() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("l1")).unwrap();
+    fs::create_dir_all(pub_dir.join("l2")).unwrap();
+    fs::create_dir_all(pub_dir.join("l3")).unwrap();
+    fs::create_dir_all(pub_dir.join("l4")).unwrap();
+    fs::create_dir_all(pub_dir.join("orphan")).unwrap();
+    fs::create_dir_all(pub_dir.join("private")).unwrap();
+
+    // Homepage -> /l1 -> /l2 -> /l3 -> /l4 (depth 4!); /orphan has zero incoming links!
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Home — A Deliberately Overly Long Page Title That Exceeds Sixty Five Characters Easily</title><meta property="og:title" content="Home"><meta property="og:image" content="https://seo.example.com/og.png"></head><body><main><h1>Home</h1><a href="/l1">Level 1</a></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("l1/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>L1</title><meta name="description" content="Level 1 page"><meta property="og:title" content="L1"><meta property="og:image" content="https://seo.example.com/og.png"></head><body><main><h1>L1</h1><a href="/l2">Level 2</a></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("l2/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>L2</title><meta name="description" content="Level 2 page"><meta property="og:title" content="L2"><meta property="og:image" content="https://seo.example.com/og.png"></head><body><main><h1>L2</h1><a href="/l3">Level 3</a></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("l3/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>L3</title><meta name="description" content="Level 3 page"><meta property="og:title" content="L3"><meta property="og:image" content="https://seo.example.com/og.png"></head><body><main><h1>L3</h1><a href="/l4">Level 4</a></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("l4/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>L4</title><meta name="description" content="Level 4 page"></head><body><main><h1>L4</h1></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("orphan/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Orphan</title><meta name="description" content="Orphan page"></head><body><main><h1>Orphan</h1></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("private/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Private</title><meta name="description" content="Private page"></head><body><main><h1>Private</h1></main></body></html>"#,
+    ).unwrap();
+
+    fs::write(pub_dir.join("robots.txt"), "User-agent: *\nDisallow: /private\n").unwrap();
+    fs::write(
+        pub_dir.join("sitemap.xml"),
+        r#"<?xml version="1.0"?><urlset><url><loc>https://seo.example.com/private</loc></url></urlset>"#,
+    ).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://seo.example.com".to_string();
+    cfg.baseline_path = None;
+
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    let rules: BTreeSet<&str> = res.report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    for expected in [
+        "orphan_route",
+        "excessive_click_depth",
+        "title_too_long",
+        "missing_meta_description",
+        "missing_open_graph",
+        "robots_blocks_sitemap_url",
+    ] {
+        assert!(rules.contains(expected), "Missing expected SEO/topology rule: {expected} (found: {rules:?})");
+    }
+}
