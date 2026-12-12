@@ -26,6 +26,19 @@ export const templateChecker: BeetleChecker = {
     const totalRoutes = graph.routes.size;
     const expectFooter = totalRoutes >= 5 && totalWithFooter / totalRoutes >= 0.7;
 
+    // Determine dominant <nav> link set for sitewide nav-set-divergence check
+    let dominantNav = "";
+    let dominantNavCount = 0;
+    for (const [sig, cnt] of navFreq.entries()) {
+      if (cnt > dominantNavCount) {
+        dominantNav = sig;
+        dominantNavCount = cnt;
+      }
+    }
+    const dominantNavLinks = dominantNav ? new Set(dominantNav.split("|").filter(Boolean)) : new Set<string>();
+    const checkNavDivergence = totalRoutes >= 5 && dominantNavLinks.size >= 3 && dominantNavCount / totalRoutes >= 0.5;
+    const allSiteColors = new Set<string>();
+
     for (const r of graph.routes.values()) {
       const flags = r.textFlags;
 
@@ -164,6 +177,117 @@ export const templateChecker: BeetleChecker = {
           }),
         );
       }
+
+      // 8. Site-wide navigation set divergence (missing primary nav links present on rest of site)
+      if (checkNavDivergence && r.navSignature && !(r.robots && /\bnoindex\b/i.test(r.robots))) {
+        const pageLinks = new Set(r.navSignature.split("|").filter(Boolean));
+        const missingLinks = [...dominantNavLinks].filter((l) => !pageLinks.has(l));
+        if (missingLinks.length >= 2) {
+          findings.push(
+            createFinding({
+              ruleId: "nav_set_divergence",
+              severity: "P2",
+              subjectKey: `${r.id}::nav-div`,
+              title: `Navigation diverges from sitewide header on ${r.path} (missing ${missingLinks.join(", ")})`,
+              description: `Route ${r.path} is missing ${missingLinks.length} primary navigation links present across the rest of the site.`,
+              evidence: [{ route: r.path, selector: "nav", observedValue: missingLinks, sourceLocation: r.sourceLocation }],
+              affectedRoutes: [r.path],
+              remediation: "Render the shared sitewide navigation component on this route.",
+              source: "beetle:template",
+            }),
+          );
+        }
+      }
+
+      // 9. Missing <main> landmark
+      if (flags && flags.hasMainLandmark === false && !(r.robots && /\bnoindex\b/i.test(r.robots))) {
+        findings.push(
+          createFinding({
+            ruleId: "missing_main_landmark",
+            severity: "P2",
+            subjectKey: `${r.id}::no-main`,
+            title: `Missing <main> landmark on ${r.path}`,
+            description: `Page ${r.path} has no <main> or role="main" landmark.`,
+            evidence: [{ route: r.path, selector: "body", sourceLocation: r.sourceLocation }],
+            affectedRoutes: [r.path],
+            remediation: "Wrap primary page content inside a semantic <main> element.",
+            source: "beetle:template",
+          }),
+        );
+      }
+
+      // 10. Skipped heading levels (e.g. h1 -> h3)
+      if (flags?.skippedHeadingLevels?.length) {
+        findings.push(
+          createFinding({
+            ruleId: "skipped_heading_levels",
+            severity: "P3",
+            subjectKey: `${r.id}::heading-skip`,
+            title: `Skipped heading level (${flags.skippedHeadingLevels.join(", ")}) on ${r.path}`,
+            description: `Heading hierarchy jumps levels on ${r.path}: ${flags.skippedHeadingLevels.join(", ")}.`,
+            evidence: [{ route: r.path, observedValue: flags.skippedHeadingLevels, sourceLocation: r.sourceLocation }],
+            affectedRoutes: [r.path],
+            remediation: "Use sequential heading levels (h1 -> h2 -> h3) without skipping.",
+            source: "beetle:template",
+          }),
+        );
+      }
+
+      // 11. Unlabeled form controls (<input>/<select>/<textarea>)
+      if (flags && flags.unlabeledFormControls > 0) {
+        findings.push(
+          createFinding({
+            ruleId: "unlabeled_form_control",
+            severity: "P2",
+            subjectKey: `${r.id}::form-labels`,
+            title: `${flags.unlabeledFormControls} form input/select control(s) missing accessible label on ${r.path}`,
+            description: `Route ${r.path} contains ${flags.unlabeledFormControls} form control(s) without <label> or aria-label.`,
+            evidence: [{ route: r.path, observedValue: flags.unlabeledFormControls, sourceLocation: r.sourceLocation }],
+            affectedRoutes: [r.path],
+            remediation: "Associate a <label for='...'> or add aria-label to every interactive input/select.",
+            source: "beetle:template",
+          }),
+        );
+      }
+
+      // 12. WCAG 2.5.3 label-content-name mismatch (visible text not in aria-label)
+      if (flags?.labelNameMismatches?.length) {
+        findings.push(
+          createFinding({
+            ruleId: "label_content_name_mismatch",
+            severity: "P2",
+            subjectKey: `${r.id}::label-name`,
+            title: `Visible button/link text mismatches aria-label on ${r.path}`,
+            description: `Accessible name does not contain visible label: ${flags.labelNameMismatches.slice(0, 2).join("; ")}.`,
+            evidence: [{ route: r.path, observedValue: flags.labelNameMismatches, sourceLocation: r.sourceLocation }],
+            affectedRoutes: [r.path],
+            remediation: "Remove redundant aria-label or ensure it includes the visible button/link text.",
+            source: "beetle:template",
+          }),
+        );
+      }
+
+      if (flags?.inlineHexColors?.length) {
+        for (const c of flags.inlineHexColors) allSiteColors.add(c);
+      }
+    }
+
+    // 13. Sitewide design-token color sprawl check
+    if (allSiteColors.size > 40) {
+      findings.push(
+        createFinding({
+          ruleId: "color_token_sprawl",
+          severity: "P3",
+          detectionMethod: "heuristic",
+          subjectKey: "sitewide::color-sprawl",
+          title: `Design-token color sprawl: ${allSiteColors.size} distinct hex colors across inline styles`,
+          description: `${allSiteColors.size} unique hex colors appear across site templates (> 40 threshold), indicating inconsistent styling tokens.`,
+          evidence: [{ route: "/", observedValue: [...allSiteColors].slice(0, 15) }],
+          affectedRoutes: ["/"],
+          remediation: "Consolidate page colors onto shared CSS custom properties (--brand, --bg, --surface, --ink, --muted).",
+          source: "beetle:template",
+        }),
+      );
     }
 
     return findings;

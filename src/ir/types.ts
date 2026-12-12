@@ -75,6 +75,11 @@ export interface RouteNode {
     currencySignBugs: string[];
     grammarBugs: string[];
     unstyledChrome: boolean;
+    hasMainLandmark: boolean;
+    skippedHeadingLevels: string[];
+    unlabeledFormControls: number;
+    labelNameMismatches: string[];
+    inlineHexColors: string[];
   };
 }
 

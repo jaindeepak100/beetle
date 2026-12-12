@@ -29,6 +29,8 @@ export const gscSchemaChecker: BeetleChecker = {
 
   check(ctx: CheckerContext): Finding[] {
     const findings: Finding[] = [];
+    // Track repeated Organization / WebSite / Dataset / WebApplication declarations without stable @id
+    const unnamedEntityRoutes = new Map<string, { type: string; name: string; routes: string[] }>();
 
     for (const route of ctx.graph.routes.values()) {
       // 1. Invalid JSON-LD syntax
@@ -56,6 +58,19 @@ export const gscSchemaChecker: BeetleChecker = {
         const types = asTypes(obj);
 
         for (const schemaType of types) {
+          // Track repeated site-level brand/app entities lacking a stable @id
+          if (
+            (schemaType === "Organization" || schemaType === "WebSite" || schemaType === "WebApplication") &&
+            typeof obj["name"] === "string" &&
+            obj["name"].trim() &&
+            !hasNonEmpty(obj, "@id")
+          ) {
+            const key = `${schemaType}::${obj["name"].trim().toLowerCase()}`;
+            const rec = unnamedEntityRoutes.get(key) ?? { type: schemaType, name: obj["name"].trim(), routes: [] };
+            if (!rec.routes.includes(route.path)) rec.routes.push(route.path);
+            unnamedEntityRoutes.set(key, rec);
+          }
+
           const missingCritical: string[] = [];
           const missingRecommended: string[] = [];
 
@@ -134,6 +149,25 @@ export const gscSchemaChecker: BeetleChecker = {
             );
           }
         }
+      }
+    }
+
+    // Emit site-wide entity-identity findings when same Organization/WebSite/WebApplication repeats across >= 2 pages with no @id
+    for (const rec of unnamedEntityRoutes.values()) {
+      if (rec.routes.length >= 2) {
+        findings.push(
+          createFinding({
+            ruleId: "schema_missing_entity_id",
+            severity: "P2",
+            subjectKey: `schema-id::${rec.type}::${rec.name.toLowerCase()}`,
+            title: `${rec.type} "${rec.name}" declared on ${rec.routes.length} pages with no stable @id`,
+            description: `JSON-LD ${rec.type} "${rec.name}" appears across ${rec.routes.length} routes without an @id URI, so search engines cannot merge them into one canonical Knowledge Graph entity.`,
+            evidence: rec.routes.slice(0, 5).map((r) => ({ route: r, selector: 'script[type="application/ld+json"]', observedValue: `${rec.type}:${rec.name}` })),
+            affectedRoutes: rec.routes,
+            remediation: `Add a stable "@id" (e.g. "${ctx.graph.baseUrl}/#${rec.type.toLowerCase()}") to every ${rec.type} JSON-LD declaration.`,
+            source: "beetle:gsc-schema",
+          }),
+        );
       }
     }
 

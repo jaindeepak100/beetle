@@ -81,7 +81,7 @@ function detectTemplate(
 
 export const baseHtmlExtractor: BeetleExtractor = {
   name: "beetle:base-html",
-  version: "1.0.3",
+  version: "1.1.0",
   supports: ["build", "live", "browser"],
 
   extract(ctx: ExtractionContext): GraphContribution[] {
@@ -212,6 +212,56 @@ export const baseHtmlExtractor: BeetleExtractor = {
     const currencySignBugs = [...new Set(visibleText.match(CURRENCY_SIGN_BUG_RE) ?? [])].slice(0, 5);
     const grammarBugs = [...new Set(visibleText.match(GRAMMAR_BUG_RE) ?? [])].slice(0, 5);
 
+    // High-ROI structural & accessibility signals (replicated from SiteOne + Squirrelscan)
+    const hasMainLandmark = $("main, [role='main']").length > 0;
+
+    // Skipped heading levels (e.g. h1 -> h3 without h2)
+    const skippedHeadingLevels: string[] = [];
+    let prevLevel = 0;
+    $("h1, h2, h3, h4, h5, h6").each((_, el) => {
+      const lvl = Number.parseInt(el.name.slice(1), 10);
+      if (prevLevel > 0 && lvl > prevLevel + 1) {
+        skippedHeadingLevels.push(`h${prevLevel}->h${lvl}`);
+      }
+      prevLevel = lvl;
+    });
+
+    // Unlabeled <input> / <select> / <textarea> controls
+    const labelForIds = new Set<string>();
+    $("label[for]").each((_, el) => {
+      const f = $(el).attr("for")?.trim();
+      if (f) labelForIds.add(f);
+    });
+    let unlabeledFormControls = 0;
+    $("input, select, textarea").each((_, el) => {
+      const type = ($(el).attr("type") ?? "").toLowerCase();
+      if (type === "hidden" || type === "submit" || type === "button" || type === "reset") return;
+      const id = $(el).attr("id")?.trim();
+      const hasAria = Boolean($(el).attr("aria-label")?.trim() || $(el).attr("aria-labelledby")?.trim());
+      const wrappedInLabel = $(el).parents("label").length > 0;
+      const linkedLabel = Boolean(id && labelForIds.has(id));
+      if (!hasAria && !wrappedInLabel && !linkedLabel) {
+        unlabeledFormControls++;
+      }
+    });
+
+    // WCAG 2.5.3 label-in-name mismatch (visible button/link text not contained in aria-label)
+    const labelNameMismatches: string[] = [];
+    $("button[aria-label], a[aria-label]").each((_, el) => {
+      const aria = ($(el).attr("aria-label") ?? "").trim().toLowerCase();
+      const vis = $(el).text().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (vis.length >= 2 && aria.length >= 2 && !aria.includes(vis)) {
+        labelNameMismatches.push(`"${vis}" vs aria-label="${aria}"`);
+      }
+    });
+
+    // Distinct hex colors in inline <style> for sitewide design-token sprawl detection
+    const inlineHexColors = [
+      ...new Set(
+        (inlineCss.match(/#[0-9a-fA-F]{6}\b/g) ?? []).map((c) => c.toLowerCase()),
+      ),
+    ].slice(0, 60);
+
     // Numeric float tokens for sibling-card entropy check
     const floatMatches = visibleText.match(/\b\d+\.\d\b/g) ?? [];
     const numericTokens = floatMatches
@@ -293,6 +343,11 @@ export const baseHtmlExtractor: BeetleExtractor = {
               currencySignBugs,
               grammarBugs,
               unstyledChrome,
+              hasMainLandmark,
+              skippedHeadingLevels: [...new Set(skippedHeadingLevels)].slice(0, 5),
+              unlabeledFormControls,
+              labelNameMismatches: [...new Set(labelNameMismatches)].slice(0, 5),
+              inlineHexColors,
             },
           },
         ],

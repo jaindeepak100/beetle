@@ -44,6 +44,34 @@ const RULE_META: Record<string, RuleHumanMeta> = {
     category: "Google Rich Results & Structured Data",
     impact: "Search engines cannot parse your structured data at all, disqualifying the page from Rich Results and Knowledge Graph signals.",
   },
+  schema_missing_entity_id: {
+    category: "Google Rich Results & Structured Data",
+    impact: "Without a stable @id URI, Google's Knowledge Graph treats repeated Organization/WebSite declarations on different pages as separate entities, weakening brand authority.",
+  },
+  nav_set_divergence: {
+    category: "Template, Layout & Visual Integrity",
+    impact: "Pages with a different header navigation confuse visitors and break sitewide internal link equity flow.",
+  },
+  missing_main_landmark: {
+    category: "Accessibility & Semantic Structure",
+    impact: "Screen readers and keyboard users cannot skip directly to main content, hurting accessibility compliance and semantic parsing.",
+  },
+  skipped_heading_levels: {
+    category: "Accessibility & Semantic Structure",
+    impact: "Jumping heading levels (e.g., H1 straight to H3) breaks document outline navigation for assistive tech and weakens topical hierarchy.",
+  },
+  unlabeled_form_control: {
+    category: "Accessibility & Semantic Structure",
+    impact: "Screen readers cannot announce what search boxes or filter dropdowns do, blocking keyboard/assistive users from using core tools.",
+  },
+  label_content_name_mismatch: {
+    category: "Accessibility & Semantic Structure",
+    impact: "Violates WCAG 2.5.3 (Label in Name) — voice-control users saying the visible button text cannot activate the control.",
+  },
+  color_token_sprawl: {
+    category: "Template, Layout & Visual Integrity",
+    impact: "Dozens of uncoordinated hex colors across templates make pages look visually inconsistent and harder to maintain across light/dark themes.",
+  },
   http_error_status: {
     category: "Broken Links & Live Crawl Health",
     impact: "Users hit dead 4xx/5xx pages and search engines drop these URLs from the index while wasting crawl budget.",
