@@ -24,7 +24,7 @@ Most QA tools inspect one page at a time or flood CI with noisy 0–100 scores a
 
 ### Data & Factual Consistency (1)
 - **[P0] `cross_route_fact_contradiction`** on `sitewide` — **1 node(s) affected** _(beetle:entity-numerical)_
-  - **What is wrong:** Conflicting `price` for `product:pro-plan`: `199 USD` vs `249 USD` (same scope `{ region: "US" }`)
+  - **What is wrong:** Conflicting `price` for `product:pro-plan`: `199 USD` vs `249 USD`
   - **What it can hurt:** Visitors and AI answer engines see conflicting numbers for the same entity on different pages, directly eroding trust and authority.
   - **Sample routes:** /pricing, /compare/pro-vs-team
   - **How to fix:** Unify all routes and JSON artifacts onto a single versioned data snapshot.
@@ -37,7 +37,7 @@ Most QA tools inspect one page at a time or flood CI with noisy 0–100 scores a
   - **How to fix:** Add required `Event` properties (`location`, `startDate`) to the JSON-LD block.
 ```
 
-> **Scoped Comparability (Zero False Positives):** If `/pricing` shows `199 USD` (`{ region: "US" }`) and `/eu/pricing` shows `189 EUR` (`{ region: "EU" }`), Beetle classifies them as `NOT_COMPARABLE` — never a false contradiction.
+> **Scoped Comparability (Zero False Positives):** If `/us/pricing` declares `areaServed: "US"` (`199 USD`) and `/ca/pricing` declares `areaServed: "CA"` (`229 USD`), Beetle classifies them as `NOT_COMPARABLE` — never a false contradiction.
 
 ## Quickstart
 
@@ -51,9 +51,10 @@ cargo build --release
 # Run pre-deploy integrity gate
 ./target/release/beetle gate ./public --base-url https://example.com
 
-# Output formats: Markdown (default), compact AI-agent manifest, GitHub SARIF, or full JSON
+# Output formats: Markdown (default), compact AI-agent manifest, GitHub SARIF, JUnit XML, or full JSON
 ./target/release/beetle gate ./public --agent
 ./target/release/beetle gate ./public --sarif > beetle.sarif
+./target/release/beetle gate ./public --junit > beetle-junit.xml
 ./target/release/beetle explain cross_route_fact_contradiction ./public
 ./target/release/beetle graph ./public --entity product:pro-plan
 

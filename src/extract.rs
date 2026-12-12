@@ -10,7 +10,6 @@ use regex::Regex;
 use scraper::{Html, Selector};
 use std::collections::{BTreeMap, BTreeSet};
 
-static SEL_HTML: Lazy<Selector> = Lazy::new(|| Selector::parse("html").unwrap());
 static SEL_TITLE: Lazy<Selector> = Lazy::new(|| Selector::parse("title").unwrap());
 static SEL_META_DESC: Lazy<Selector> =
     Lazy::new(|| Selector::parse("meta[name=\"description\"]").unwrap());
@@ -22,8 +21,9 @@ static SEL_OG_IMAGE: Lazy<Selector> =
     Lazy::new(|| Selector::parse("meta[property=\"og:image\"]").unwrap());
 static SEL_CANONICAL: Lazy<Selector> =
     Lazy::new(|| Selector::parse("link[rel=\"canonical\"]").unwrap());
-static SEL_STYLESHEET: Lazy<Selector> =
-    Lazy::new(|| Selector::parse("link[rel=\"stylesheet\"]").unwrap());
+static SEL_STYLESHEET: Lazy<Selector> = Lazy::new(|| {
+    Selector::parse("link[rel=\"stylesheet\"], link[rel=\"preload\"][as=\"style\"]").unwrap()
+});
 static SEL_SCRIPT_SRC: Lazy<Selector> = Lazy::new(|| Selector::parse("script[src]").unwrap());
 static SEL_STYLE: Lazy<Selector> = Lazy::new(|| Selector::parse("style").unwrap());
 static SEL_H1: Lazy<Selector> = Lazy::new(|| Selector::parse("h1").unwrap());
@@ -228,7 +228,6 @@ fn extract_area_served(val: &serde_json::Value) -> Option<String> {
 fn hydrate_json_ld_facts(
     blocks: &[serde_json::Value],
     page: &PagePayload,
-    page_lang: Option<&str>,
     now: &str,
     contrib: &mut GraphContribution,
 ) {
@@ -295,9 +294,7 @@ fn hydrate_json_ld_facts(
         }
 
         let mut base_scope = BTreeMap::new();
-        if let Some(lang) = json_str(block, "inLanguage")
-            .or_else(|| page_lang.map(|s| s.to_string()))
-        {
+        if let Some(lang) = json_str(block, "inLanguage") {
             base_scope.insert("lang".to_string(), lang.to_ascii_lowercase());
         }
         if let Some(area) = extract_area_served(block) {
@@ -711,11 +708,13 @@ pub fn extract_page_compiled(
                 .unwrap_or("")
                 .split_whitespace()
                 .collect();
-            if !classes.is_empty()
-                && !classes
-                    .iter()
-                    .any(|c| inline_css.contains(&format!(".{c}")))
-            {
+            let has_header_or_nav_rule =
+                inline_css.contains("header") || inline_css.contains("nav");
+            let has_class_rule = classes.iter().any(|c| {
+                let escaped = c.replace(':', "\\:").replace('/', "\\/");
+                inline_css.contains(&format!(".{c}")) || inline_css.contains(&format!(".{escaped}"))
+            });
+            if !classes.is_empty() && !has_header_or_nav_rule && !has_class_rule {
                 unstyled_chrome = true;
             }
         }
@@ -769,24 +768,24 @@ pub fn extract_page_compiled(
     let visible_text = RE_WS.replace_all(&stripped, " ").trim().to_string();
     let word_count = visible_text.split_whitespace().count();
 
-    // Template leaks
+    // Template leaks (scanned on script/style-stripped body HTML so RSC/SPA JSON payloads never false-positive!)
     let mut template_leaks = Vec::new();
-    if RE_EMPTY_COUNT.is_match(&page.html) {
+    if RE_EMPTY_COUNT.is_match(&no_scripts) {
         template_leaks.push("empty-count-cell".to_string());
     }
-    if RE_MUSTACHE.is_match(&page.html) {
+    if RE_MUSTACHE.is_match(&no_scripts) {
         template_leaks.push("uncompiled-mustache".to_string());
     }
-    if RE_NAN.is_match(&page.html) {
+    if RE_NAN.is_match(&no_scripts) {
         template_leaks.push("raw-nan-token".to_string());
     }
-    if RE_UNDEF.is_match(&page.html) {
+    if RE_UNDEF.is_match(&no_scripts) {
         template_leaks.push("raw-undefined-token".to_string());
     }
-    if RE_NULL.is_match(&page.html) {
+    if RE_NULL.is_match(&no_scripts) {
         template_leaks.push("raw-null-token".to_string());
     }
-    if RE_BROKEN_STYLE.is_match(&page.html) {
+    if RE_BROKEN_STYLE.is_match(&no_scripts) {
         template_leaks.push("broken-style-attr".to_string());
     }
 
@@ -1001,13 +1000,7 @@ pub fn extract_page_compiled(
 
     // Zero-config SiteGraph auto-hydration from JSON-LD
     if !json_ld_blocks.is_empty() {
-        let page_lang = doc
-            .select(&SEL_HTML)
-            .next()
-            .and_then(|el| el.value().attr("lang"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        hydrate_json_ld_facts(&json_ld_blocks, page, page_lang.as_deref(), &now, &mut contrib);
+        hydrate_json_ld_facts(&json_ld_blocks, page, &now, &mut contrib);
     }
 
     // Precompiled declarative zero-code fact extraction from beetle.toml

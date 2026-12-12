@@ -45,6 +45,8 @@ fn builtin_unit_factor(unit: &str) -> Option<(&'static str, f64)> {
         "INR" => Some(("inr", 1.0)),
         "INR_LAKH" => Some(("inr", 100_000.0)),
         "INR_CR" => Some(("inr", 10_000_000.0)),
+        // Percentages
+        "%" | "PCT" | "PERCENT" => Some(("percent", 1.0)),
         // Time -> seconds
         "s" => Some(("time", 1.0)),
         "ms" => Some(("time", 0.001)),
@@ -60,9 +62,18 @@ fn find_unit_factors(
     custom: &BTreeMap<String, BTreeMap<String, f64>>,
 ) -> Option<(f64, f64)> {
     // 1. User-configured unit_conversions from beetle.toml take precedence
-    for group in custom.values() {
-        if let (Some(&fa), Some(&fb)) = (group.get(ua), group.get(ub)) {
-            return Some((fa, fb));
+    // Outer table key (e.g. `[unit_conversions.KG]`) automatically has factor 1.0!
+    for (base_unit, group) in custom {
+        let fa = group
+            .get(ua)
+            .copied()
+            .or_else(|| if ua == base_unit { Some(1.0) } else { None });
+        let fb = group
+            .get(ub)
+            .copied()
+            .or_else(|| if ub == base_unit { Some(1.0) } else { None });
+        if let (Some(a_f), Some(b_f)) = (fa, fb) {
+            return Some((a_f, b_f));
         }
     }
     // 2. Built-in deterministic unit groups

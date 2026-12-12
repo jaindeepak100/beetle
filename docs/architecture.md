@@ -26,9 +26,8 @@ Static Build (dist/, public/) or Live HTTP (--crawl)
   src/checks/ (Deterministic Checkers + src/comparability.rs)
   ├── structural.rs  — HTTP errors, canonicals, broken links, #anchors, static assets, duplicate H1/title/IDs, sitemap parity
   ├── entity.rs      — Cross-route fact contradictions (scope/time/unit/tolerance-aware)
-  ├── template.rs    — URL+DOM-skeleton clustering, soft-404s, unstyled chrome, footer/nav drift, template leaks, sibling entropy
-  ├── structured.rs  — JSON-LD syntax, Google Rich Result rules, @id entity graph
-  └── a11y.rs        — Landmarks, heading hierarchy, form labels, WCAG 2.5.3 label-in-name
+  ├── template.rs    — URL+DOM-skeleton clustering, soft-404s, unstyled chrome, footer/nav drift, template leaks, sibling entropy, accessibility landmarks/headings/labels
+  └── gsc_schema.rs  — JSON-LD syntax, Google Rich Result critical/warning rules, @id entity graph
                    │
                    ▼
   src/baseline.rs (6-State Baseline Diff + Explicit Gate Policy)

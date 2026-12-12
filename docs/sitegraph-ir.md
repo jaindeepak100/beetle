@@ -1,14 +1,18 @@
-# SiteGraph IR (`irVersion: "1.0"`)
+# SiteGraph Intermediate Representation (IR)
 
-Beetle models a website as a versioned, serializable Intermediate Representation (`SiteGraph`) with six node types:
+Implemented in `src/ir.rs` (`IR_VERSION = "1.0"`). All JSON serialization uses `snake_case` field names.
 
-1. **`Route`**: Canonical URL, path, metadata, headings, outgoing/incoming links, template ID, JSON-LD blocks, and structural metrics.
-2. **`Template`**: Structural HTML signature + detection method (`manifest | metadata | structural | component | url`) + confidence.
-3. **`Entity`**: Canonical ID (`<type>:<slug>`), names, aliases, external IDs, linked facts, and relationships.
-4. **`Fact`**: Domain-agnostic `(entityId, predicate, value, datatype, unit, scope, validFrom, validUntil, observationIds)`.
-5. **`Relationship`**: Directed `(sourceEntityId, predicate, targetEntityId, observationIds)`.
-6. **`Observation`**: Immutable provenance (`routeId`, `sourceType: build | live | browser | external`, `selector`, `contentHash`, `excerpt`, `sourceLocation`).
+## Node Types
+
+- **`RouteNode`** — `id`, `url`, `path`, `canonical_url`, `title`, `description`, `robots`, `og_title`, `og_image`, `response_headers`, `h1s`, `template_id`, `status_code`, `redirect_chain`, `outgoing_links`, `incoming_links`, `anchor_ids`, `outgoing_anchors`, `local_assets`, `nav_signature`, `footer_signature`, `word_count`, `dom_node_count`, `json_ld_blocks`, `content_hash`, `source_type`, `source_location`, `numeric_tokens`, `text_flags`.
+- **`TemplateNode`** — `id`, `detection_method` (`"url+dom-skeleton"`), `structural_signature`, `route_ids`, `confidence`.
+- **`EntityNode`** — `id` (e.g. `product:pro-plan`), `entity_type`, `names`, `fact_ids`, `relationship_ids`.
+- **`FactNode`** — `id`, `entity_id`, `predicate`, `value`, `datatype`, `unit`, `scope` (`BTreeMap<String, String>`), `valid_from`, `valid_until`, `observation_ids`.
+- **`RelationshipNode`** — `id`, `source_entity_id`, `predicate`, `target_entity_id`, `observation_ids`.
+- **`ObservationNode`** — `id`, `route_id`, `source_type` (`build` | `live` | `browser` | `external`), `observed_at`, `selector`, `content_hash`, `excerpt`, `provenance`, `source_location`.
 
 ## Key Invariants
-- Conflicting facts for the same `(entityId, predicate)` **never overwrite each other** — both facts and their observations are preserved so Checkers can report both sides with full evidence.
-- Graph serialization (`graph.toJSON()`) is strictly deterministic for clean snapshots and diffs.
+
+1. **Preserve all observations.** Conflicting facts for the same `(entity_id, predicate)` are stored as distinct `FactNode`s rather than silently overwritten.
+2. **Deterministic serialization.** All collections use `BTreeMap` / sorted `Vec` so `beetle graph ./dist` produces byte-identical snapshots across runs.
+3. **Domain-agnostic core.** `scope` is an arbitrary `BTreeMap<String, String>` (e.g., `area`, `lang`, `season`, `tier`).

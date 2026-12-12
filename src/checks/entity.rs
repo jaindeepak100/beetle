@@ -73,11 +73,16 @@ pub fn check(graph: &SiteGraph, config: &BeetleConfig) -> Vec<Finding> {
                     let unit_a = a.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
                     let unit_b = b.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
 
+                    let (v1, v2) = if a.value.to_string() <= b.value.to_string() {
+                        (a.value.to_string(), b.value.to_string())
+                    } else {
+                        (b.value.to_string(), a.value.to_string())
+                    };
                     findings.push(create_finding(
                         "cross_route_fact_contradiction",
                         Severity::P0,
                         DetectionMethod::Deterministic,
-                        &format!("{}::{}::{:?}", entity.id, predicate, a.scope),
+                        &format!("{}::{}::{:?}::{v1}::{v2}", entity.id, predicate, a.scope),
                         format!(
                             "Conflicting {predicate} for {}: {}{} vs {}{}",
                             entity.id, a.value, unit_a, b.value, unit_b

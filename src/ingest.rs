@@ -9,7 +9,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -29,27 +29,83 @@ pub struct LlmsTxtDoc {
     pub source_type: SourceType,
 }
 
-pub fn parse_llms_txt(content: &str, base_url: &str, source_type: SourceType) -> LlmsTxtDoc {
-    let has_h1_title = content
-        .lines()
-        .any(|l| l.trim_start().starts_with("# ") && l.trim().len() > 2);
-    let base_parsed = url::Url::parse(base_url).ok();
-    let mut linked = BTreeSet::new();
+pub const MAX_RESPONSE_BYTES: u64 = 10 * 1024 * 1024; // 10 MiB hard cap
 
-    for cap in MD_LINK_RE.captures_iter(content) {
-        if let Some(m) = cap.get(1) {
-            let raw = m.as_str().trim();
-            if raw.is_empty() || raw.starts_with('#') || raw.starts_with("mailto:") {
+fn read_bounded_text(resp: reqwest::blocking::Response) -> Result<String, String> {
+    let mut buf = Vec::new();
+    resp.take(MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading response body: {e}"))?;
+    if buf.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err(format!(
+            "Response body exceeded maximum allowed size ({MAX_RESPONSE_BYTES} bytes)"
+        ));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn fetch_safe_text_with_redirects(
+    pool: &LiveClientPool,
+    target_url: &str,
+    allow_localhost: bool,
+) -> Option<String> {
+    let mut current = target_url.to_string();
+    for _hop in 0..=5 {
+        let (_u, pinned) = resolve_and_validate_url(&current, allow_localhost).ok()?;
+        let client = pool.get_or_build(pinned).ok()?;
+        let resp = client.get(&current).send().ok()?;
+        let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            let loc = resp.headers().get("location").and_then(|v| v.to_str().ok())?;
+            current = url::Url::parse(&current).ok()?.join(loc).ok()?.to_string();
+            continue;
+        }
+        if !resp.status().is_success() {
+            return None;
+        }
+        return read_bounded_text(resp).ok();
+    }
+    None
+}
+
+pub fn parse_llms_txt(content: &str, base_url: &str, source_type: SourceType) -> LlmsTxtDoc {
+    let base_parsed = url::Url::parse(base_url).ok();
+    let mut has_h1_title = false;
+    let mut linked = BTreeSet::new();
+    let mut in_code_fence = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+        if trimmed.starts_with("# ") && trimmed.trim().len() > 2 {
+            has_h1_title = true;
+        }
+        for cap in MD_LINK_RE.captures_iter(line) {
+            let full = cap.get(0).unwrap();
+            // Skip Markdown images `![alt](url)`
+            if full.start() > 0 && line.as_bytes()[full.start() - 1] == b'!' {
                 continue;
             }
-            if let Some(base_u) = &base_parsed {
-                if let Ok(resolved) = base_u.join(raw) {
-                    if resolved.origin() == base_u.origin() {
-                        linked.insert(normalize_route_path(resolved.path(), base_url));
-                    }
+            if let Some(m) = cap.get(1) {
+                let raw = m.as_str().trim();
+                if raw.is_empty() || raw.starts_with('#') || raw.starts_with("mailto:") {
+                    continue;
                 }
-            } else if raw.starts_with('/') {
-                linked.insert(normalize_route_path(raw, base_url));
+                if let Some(base_u) = &base_parsed {
+                    if let Ok(resolved) = base_u.join(raw) {
+                        if resolved.origin() == base_u.origin() {
+                            linked.insert(normalize_route_path(resolved.path(), base_url));
+                        }
+                    }
+                } else if raw.starts_with('/') {
+                    linked.insert(normalize_route_path(raw, base_url));
+                }
             }
         }
     }
@@ -61,7 +117,7 @@ pub fn parse_llms_txt(content: &str, base_url: &str, source_type: SourceType) ->
     }
 }
 
-/// Fetch and parse remote `{origin}/llms.txt` using the DNS-pinned keep-alive pool.
+/// Fetch and parse remote `{origin}/llms.txt` using the DNS-pinned keep-alive pool (follows redirects).
 pub fn fetch_remote_llms_txt(
     pool: &LiveClientPool,
     seed_url: &str,
@@ -70,20 +126,23 @@ pub fn fetch_remote_llms_txt(
 ) -> Option<LlmsTxtDoc> {
     let parsed = url::Url::parse(seed_url).ok()?;
     let llms_url = parsed.join("/llms.txt").ok()?;
-    let (_u, pinned) = resolve_and_validate_url(llms_url.as_str(), allow_localhost).ok()?;
-    let client = pool.get_or_build(pinned).ok()?;
-    let resp = client.get(llms_url.as_str()).send().ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let body = resp.text().ok()?;
+    let body = fetch_safe_text_with_redirects(pool, llms_url.as_str(), allow_localhost)?;
     Some(parse_llms_txt(&body, base_url, SourceType::Live))
 }
 
 /// Native static JSON feed ingestion (`[[json_feeds]]` in `beetle.toml`) so Beetle catches
 /// HTML <-> JSON/API drift directly in the SiteGraph without writing an external plugin.
 pub fn ingest_json_feed(root_dir: &Path, rule: &JsonFeedRule) -> Result<GraphContribution, String> {
-    let full_path = root_dir.join(&rule.path);
+    let canon_root = fs::canonicalize(root_dir)
+        .map_err(|e| format!("Failed resolving build dir {}: {e}", root_dir.display()))?;
+    let full_path = fs::canonicalize(root_dir.join(&rule.path))
+        .map_err(|e| format!("Failed reading JSON feed {}: {e}", rule.path))?;
+    if !full_path.starts_with(&canon_root) {
+        return Err(format!(
+            "Blocked JSON feed path outside build directory: {}",
+            rule.path
+        ));
+    }
     let raw = fs::read_to_string(&full_path)
         .map_err(|e| format!("Failed reading JSON feed {}: {e}", full_path.display()))?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
@@ -235,9 +294,9 @@ impl RobotsRules {
                     if val == "*" {
                         in_wildcard = true;
                     }
-                } else if in_wildcard && (key == "disallow" || key == "allow") {
+                } else {
                     saw_rule_in_group = true;
-                    if !val.is_empty() {
+                    if in_wildcard && (key == "disallow" || key == "allow") && !val.is_empty() {
                         rules.push((key == "allow", val.to_string()));
                     }
                 }
@@ -312,9 +371,11 @@ fn robots_pattern_matches(pattern: &str, path: &str) -> bool {
     }
     if anchored_end {
         if let Some(last) = parts.last() {
-            if !last.is_empty() {
-                return path.ends_with(last);
+            if last.is_empty() {
+                // Pattern ended with `*$`, which matches any suffix up to end-of-URL
+                return true;
             }
+            return path.ends_with(last);
         }
         return pos == path.len();
     }
@@ -625,8 +686,7 @@ pub fn fetch_safe_live_page_pooled(
                 response_headers.insert(name.as_str().to_ascii_lowercase(), v.to_string());
             }
         }
-        let html = resp
-            .text()
+        let html = read_bounded_text(resp)
             .map_err(|e| format!("Failed reading body for {current}: {e}"))?;
         let route_path = normalize_route_path(&current, base_url);
         let mut hasher = Sha256::new();
@@ -663,7 +723,7 @@ pub fn fetch_safe_live_page(
     fetch_safe_live_page_pooled(&pool, target_url, base_url, allow_localhost)
 }
 
-/// Fetch and parse remote `{origin}/robots.txt` using the DNS-pinned keep-alive pool.
+/// Fetch and parse remote `{origin}/robots.txt` using the DNS-pinned keep-alive pool (follows redirects).
 pub fn fetch_remote_robots_rules(
     pool: &LiveClientPool,
     seed_url: &str,
@@ -671,13 +731,7 @@ pub fn fetch_remote_robots_rules(
 ) -> Option<RobotsRules> {
     let parsed = url::Url::parse(seed_url).ok()?;
     let robots_url = parsed.join("/robots.txt").ok()?;
-    let (_u, pinned) = resolve_and_validate_url(robots_url.as_str(), allow_localhost).ok()?;
-    let client = pool.get_or_build(pinned).ok()?;
-    let resp = client.get(robots_url.as_str()).send().ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let body = resp.text().ok()?;
+    let body = fetch_safe_text_with_redirects(pool, robots_url.as_str(), allow_localhost)?;
     let rules = RobotsRules::parse(&body);
     if rules.is_empty() {
         None
@@ -686,7 +740,7 @@ pub fn fetch_remote_robots_rules(
     }
 }
 
-/// Discover URLs from remote `{origin}/sitemap.xml` using the DNS-pinned keep-alive pool.
+/// Discover URLs from remote `{origin}/sitemap.xml` using the DNS-pinned keep-alive pool (follows redirects).
 pub fn fetch_remote_sitemap_urls(
     pool: &LiveClientPool,
     seed_url: &str,
@@ -701,17 +755,8 @@ pub fn fetch_remote_sitemap_urls(
         return urls;
     };
 
-    let fetch_xml = |target: &str| -> Option<String> {
-        let (_u, pinned) = resolve_and_validate_url(target, allow_localhost).ok()?;
-        let client = pool.get_or_build(pinned).ok()?;
-        let resp = client.get(target).send().ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        resp.text().ok()
-    };
-
-    let Some(root_xml) = fetch_xml(sitemap_url.as_str()) else {
+    let Some(root_xml) = fetch_safe_text_with_redirects(pool, sitemap_url.as_str(), allow_localhost)
+    else {
         return urls;
     };
 
@@ -725,7 +770,7 @@ pub fn fetch_remote_sitemap_urls(
             if urls.len() >= max_urls {
                 break;
             }
-            if let Some(child_xml) = fetch_xml(&child) {
+            if let Some(child_xml) = fetch_safe_text_with_redirects(pool, &child, allow_localhost) {
                 for cap in LOC_RE.captures_iter(&child_xml) {
                     if urls.len() >= max_urls {
                         break;

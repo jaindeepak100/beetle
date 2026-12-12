@@ -1,15 +1,21 @@
 # Security Policy
 
-## Security Model
+Beetle is designed to scan untrusted build directories and live URLs safely.
 
-Beetle inspects local build outputs and (optionally) live HTTP URLs. Because URL crawling can expose SSRF and denial-of-service risks, Beetle enforces strict defaults:
+## Built-In Protections
 
-1. **SSRF Protection:** Live HTTP ingestion blocks private, loopback, link-local, and cloud metadata IP ranges (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.169.254`, `::1`, `fc00::/7`, `fe80::/10`) unless `--allow-localhost` is explicitly passed for local staging verification.
-2. **Redirect Validation:** Every redirect hop is re-validated against SSRF rules and capped (`maxRedirects: 5`).
-3. **Resource Limits:** Strict request timeouts, response size caps (`maxBodyBytes`), bounded concurrency, and configurable page limits prevent runaway crawls.
-4. **No Script Execution:** Static and HTTP ingestion never execute website JavaScript. Only the opt-in `playwright-visual` adapter renders pages in an isolated headless browser.
-5. **Zero Telemetry:** Beetle never phones home, never collects analytics, and never transmits crawl data or URLs to any external service.
+- **SSRF & DNS-Rebinding Protection (`src/ingest.rs`):** Every live URL and redirect hop is resolved, validated against private/loopback/link-local/CGNAT/metadata IPv4 & IPv6 blocklists, and pinned into `reqwest::ClientBuilder::resolve()` before connecting.
+- **Response Size Caps:** All live HTTP responses (`fetch_safe_live_page_pooled`, `robots.txt`, `sitemap.xml`, `llms.txt`) enforce a hard 10 MiB (`MAX_RESPONSE_BYTES`) body limit to prevent OOM DoS.
+- **Path Containment:** Static JSON feeds (`[[json_feeds]]`) are canonicalized and verified to stay inside the configured build directory.
+- **Zero Telemetry:** Beetle makes zero outbound network calls in `fast`, `gate`, `baseline`, `graph`, `explain`, or static `mcp` modes.
+- **Verified Binary Downloads:** `npm/bin/beetle.js` verifies the 64-char SHA-256 digest from `checksums.sha256` and writes atomically before setting executable permissions.
+
+## External Command Trust Boundary
+
+- **`plugins` in `beetle.toml` & `--render-cmd`:** External plugins and SPA renderers execute user-configured binaries directly (via `split_command_args`, never `sh -c`).
+- **MCP Safety (`beetle mcp`):** External `plugins` from `beetle.toml` are **disabled by default** inside `beetle mcp` so `readOnlyHint: true` remains accurate even when inspecting untrusted repositories (opt in explicitly with `allow_plugins: true`).
+- Only run `beetle` with `plugins` or `--render-cmd` on repositories and commands you trust.
 
 ## Reporting a Vulnerability
 
-Please report security vulnerabilities responsibly by opening a private Security Advisory on GitHub rather than a public issue. Include reproduction steps and affected versions. We aim to acknowledge reports within 72 hours.
+Please open a private security advisory on GitHub at `https://github.com/jaindeepak100/beetle/security/advisories`.

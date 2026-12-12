@@ -194,7 +194,8 @@ pub fn run_beetle_with_live(
                     if let Some(route) = c.routes.first() {
                         if let Ok(page_u) = url::Url::parse(&page.url) {
                             for href in &route.outgoing_links {
-                                if let Ok(resolved) = page_u.join(href) {
+                                if let Ok(mut resolved) = page_u.join(href) {
+                                    resolved.set_fragment(None);
                                     let same_origin = seed_origin
                                         .as_ref()
                                         .map(|o| resolved.origin() == *o)
@@ -306,6 +307,19 @@ pub fn run_beetle_with_live(
     let base_path = effective_config.baseline_path.as_deref().map(Path::new);
     let baseline = load_baseline(base_path)?;
     let mut diffed = apply_baseline_diff(unique, baseline.as_ref());
+    if !effective_config.gate.ignore_rules.is_empty() {
+        let ignored: BTreeSet<&str> = effective_config
+            .gate
+            .ignore_rules
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
+        for f in &mut diffed {
+            if ignored.contains(f.rule_id.as_str()) && f.status != ir::FindingStatus::Resolved {
+                f.status = ir::FindingStatus::Suppressed;
+            }
+        }
+    }
     sort_findings_deterministically(&mut diffed);
 
     let (passed, failure_reasons, counts_by_severity, counts_by_status) =

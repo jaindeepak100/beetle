@@ -463,15 +463,15 @@ pub fn check(
     // 6. Global duplicate <h1> & <title> collisions
     for (h1, paths) in h1_index {
         if paths.len() > 1 {
+            let preview_h1: String = h1.chars().take(60).collect();
             findings.push(create_finding(
                 "duplicate_h1",
                 Severity::P2,
                 DetectionMethod::Deterministic,
                 &format!("h1:{}", h1.to_lowercase()),
                 format!(
-                    "Duplicate <h1> across {} routes: \"{}\"",
+                    "Duplicate <h1> across {} routes: \"{preview_h1}\"",
                     paths.len(),
-                    &h1[..h1.len().min(60)]
                 ),
                 format!("{} indexable routes share the exact same <h1> heading.", paths.len()),
                 paths
@@ -498,15 +498,15 @@ pub fn check(
 
     for (title, paths) in title_index {
         if paths.len() > 1 {
+            let preview_title: String = title.chars().take(60).collect();
             findings.push(create_finding(
                 "duplicate_title",
                 Severity::P2,
                 DetectionMethod::Deterministic,
                 &format!("title:{}", title.to_lowercase()),
                 format!(
-                    "Duplicate <title> across {} routes: \"{}\"",
+                    "Duplicate <title> across {} routes: \"{preview_title}\"",
                     paths.len(),
-                    &title[..title.len().min(60)]
                 ),
                 format!("{} indexable routes share the exact same <title>.", paths.len()),
                 paths

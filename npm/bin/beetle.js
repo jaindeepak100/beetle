@@ -56,6 +56,12 @@ if (!bin) {
       }
 
       const expectedHash = expectedLine.split(/\s+/)[0].toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(expectedHash)) {
+        console.error(
+          `Security error: malformed SHA-256 digest in checksums.sha256 for ${assetName}. Refusing to execute.`,
+        );
+        process.exit(1);
+      }
       const actualHash = crypto.createHash("sha256").update(buf).digest("hex").toLowerCase();
       if (actualHash !== expectedHash) {
         console.error(
@@ -65,10 +71,12 @@ if (!bin) {
       }
 
       fs.mkdirSync(cacheDir, { recursive: true });
-      fs.writeFileSync(cachedBin, buf);
+      const tmpBin = `${cachedBin}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpBin, buf);
       if (process.platform !== "win32") {
-        fs.chmodSync(cachedBin, 0o755);
+        fs.chmodSync(tmpBin, 0o755);
       }
+      fs.renameSync(tmpBin, cachedBin);
       bin = cachedBin;
     }
   } catch {

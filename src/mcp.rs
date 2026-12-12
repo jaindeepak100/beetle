@@ -19,7 +19,11 @@ impl McpSessionCache {
         Self::default()
     }
 
-    fn get_or_run(&mut self, args: &Value) -> Result<(&BeetleConfig, &RunResult), String> {
+    fn get_or_run(
+        &mut self,
+        args: &Value,
+        force_refresh: bool,
+    ) -> Result<(&BeetleConfig, &RunResult), String> {
         let dir = args.get("dir").and_then(|v| v.as_str());
         let url_arg = args.get("url").and_then(|v| v.as_str());
         let base_url = args.get("base_url").and_then(|v| v.as_str());
@@ -31,26 +35,38 @@ impl McpSessionCache {
             .and_then(|v| v.as_u64())
             .map(|n| n as usize)
             .unwrap_or(2);
-        let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
+        let allow_localhost_arg = args.get("allow_localhost").and_then(|v| v.as_bool());
+        let allow_plugins = args
+            .get("allow_plugins")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let refresh = force_refresh
+            || args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
 
         if dir.is_none() && url_arg.is_none() {
             return Err("Provide either `dir` (static build directory) or `url` (live / localhost dev server URL).".to_string());
         }
 
         let cache_key = format!(
-            "{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{:?}|{}",
             dir.unwrap_or(""),
             url_arg.unwrap_or(""),
             base_url.unwrap_or(""),
             config_path.unwrap_or(""),
             baseline.unwrap_or(""),
             crawl,
-            max_depth
+            max_depth,
+            allow_localhost_arg,
+            allow_plugins
         );
 
         let cache_hit = !refresh && self.last_key.as_deref() == Some(cache_key.as_str());
         if !cache_hit {
             let mut cfg = BeetleConfig::load(config_path.map(Path::new))?;
+            // Keep readOnlyHint: true truthful in untrusted repos unless plugins are explicitly opted in
+            if !allow_plugins {
+                cfg.plugins.clear();
+            }
             if let Some(d) = dir {
                 cfg.dir = Some(d.to_string());
             }
@@ -77,10 +93,7 @@ impl McpSessionCache {
                         || u.contains("://127.0.0.1")
                         || u.contains("://[::1]")
                 });
-                cfg.allow_localhost = args
-                    .get("allow_localhost")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(is_local);
+                cfg.allow_localhost = allow_localhost_arg.unwrap_or(is_local);
                 run_beetle_with_live("live", &cfg, &urls, &LiveOptions { crawl, max_depth })?
             } else {
                 run_beetle("fast", &cfg, &[])?
@@ -231,7 +244,9 @@ pub fn handle_mcp_request_with_cache(req: &Value, cache: &mut McpSessionCache) -
 fn dispatch_tool(name: &str, args: &Value, cache: &mut McpSessionCache) -> Result<String, String> {
     match name {
         "beetle_gate" => {
-            let (cfg, run) = cache.get_or_run(args)?;
+            // Always run fresh on beetle_gate so coding agents see post-edit/rebuild fixes immediately,
+            // while populating the cache for follow-up beetle_explain / beetle_graph calls.
+            let (cfg, run) = cache.get_or_run(args, true)?;
             Ok(format_agent_manifest_with_source_map(&run.report, &cfg.source_map))
         }
         "beetle_explain" => {
@@ -239,7 +254,7 @@ fn dispatch_tool(name: &str, args: &Value, cache: &mut McpSessionCache) -> Resul
                 .get("finding_id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "Missing required argument: finding_id".to_string())?;
-            let (_cfg, run) = cache.get_or_run(args)?;
+            let (_cfg, run) = cache.get_or_run(args, false)?;
             if let Some(f) = run.report.findings.iter().find(|f| {
                 f.id == finding_id || f.fingerprint == finding_id || f.rule_id == finding_id
             }) {
@@ -251,7 +266,7 @@ fn dispatch_tool(name: &str, args: &Value, cache: &mut McpSessionCache) -> Resul
             }
         }
         "beetle_graph" => {
-            let (_cfg, run) = cache.get_or_run(args)?;
+            let (_cfg, run) = cache.get_or_run(args, false)?;
             if let Some(eid) = args.get("entity").and_then(|v| v.as_str()) {
                 let ent = run.graph.entities.get(eid);
                 let facts = run.graph.get_facts_by_entity(eid);

@@ -1,3 +1,4 @@
+use crate::ingest::split_command_args;
 use crate::ir::{create_finding, DetectionMethod, Evidence, Finding, GraphContribution, Severity, SourceType};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -19,11 +20,15 @@ pub struct PluginOutput {
     pub findings: Vec<Finding>,
 }
 
-/// Executes an external domain plugin (Node, Python, Go, Bash) via universal JSON stdin/stdout protocol.
+/// Executes an external domain plugin (Node, Python, Go, Rust) via cross-platform direct exec
+/// (no `sh -c` shell wrapper, so Windows works and shell injection is avoided).
 pub fn run_external_plugin(cmd_str: &str, dir: Option<&str>, base_url: &str) -> Result<PluginOutput, String> {
-    let mut child = Command::new("sh")
-        .arg("-c")
-        .arg(cmd_str)
+    let parts = split_command_args(cmd_str);
+    if parts.is_empty() {
+        return Err("Empty plugin command".to_string());
+    }
+    let mut child = Command::new(&parts[0])
+        .args(&parts[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

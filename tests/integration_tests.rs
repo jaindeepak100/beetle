@@ -704,8 +704,6 @@ fn tier2_llms_txt_parity_json_feed_drift_and_junit_xml() {
     cfg.dir = Some(pub_dir.to_string_lossy().to_string());
     cfg.base_url = "https://acme.example.com".to_string();
     cfg.baseline_path = None;
-    let mut scope_en = BTreeMap::new();
-    scope_en.insert("lang".to_string(), "en".to_string());
     cfg.json_feeds = vec![JsonFeedRule {
         path: "data/products.json".to_string(),
         items_key: Some("products".to_string()),
@@ -715,7 +713,7 @@ fn tier2_llms_txt_parity_json_feed_drift_and_junit_xml() {
         value_field: "price".to_string(),
         datatype: "currency".to_string(),
         unit: Some("USD".to_string()),
-        scope: scope_en,
+        scope: BTreeMap::new(),
     }];
 
     let res = run_beetle("fast", &cfg, &[]).unwrap();
@@ -735,4 +733,69 @@ fn tier2_llms_txt_parity_json_feed_drift_and_junit_xml() {
     assert!(junit.contains("<testsuites"));
     assert!(junit.contains(r#"classname="beetle.cross_route_fact_contradiction""#));
     assert!(junit.contains("<failure type=\"P0\""));
+}
+
+
+#[test]
+fn tier2_p0_utf8_truncation_script_stripping_ignore_rules_and_unit_outer_key() {
+    // 1. Documented [unit_conversions.KG] without repeating KG=1.0 + built-in %/PCT
+    let mut custom = BTreeMap::new();
+    let mut kg_map = BTreeMap::new();
+    kg_map.insert("G".to_string(), 0.001);
+    custom.insert("KG".to_string(), kg_map);
+    assert_eq!(
+        compare_facts_with_config(
+            &make_fact(serde_json::json!(2.0), Some("KG"), &[]),
+            &make_fact(serde_json::json!(2000.0), Some("G"), &[]),
+            0.05,
+            0.0,
+            &custom,
+        )
+        .outcome,
+        ComparabilityOutcome::Consistent
+    );
+    assert_eq!(
+        compare_facts_with_config(
+            &make_fact(serde_json::json!(15.5), Some("%"), &[]),
+            &make_fact(serde_json::json!(15.5), Some("PCT"), &[]),
+            0.05,
+            0.0,
+            &BTreeMap::new(),
+        )
+        .outcome,
+        ComparabilityOutcome::Consistent
+    );
+
+    // 2. RFC 9309 trailing *$ and Crawl-delay group separation
+    let robots = RobotsRules::parse(
+        "User-agent: *\nCrawl-delay: 5\nUser-agent: BadBot\nDisallow: /\nUser-agent: *\nDisallow: /admin/*$\n",
+    );
+    assert!(robots.blocked_by("/public").is_none());
+    assert!(robots.blocked_by("/admin/foo").is_some());
+
+    // 3. Multi-byte UTF-8 duplicate <h1>/<title> > 60 bytes + <script> hydration payload + ignore_rules
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("a")).unwrap();
+    fs::create_dir_all(pub_dir.join("b")).unwrap();
+    let long_utf8 = "Pricing Guide — Compare Annual Enterprise Plans in ₹ & € Across Regions Today";
+    let html = format!(
+        r#"<!doctype html><html lang="en"><head><title>{long_utf8}</title><meta name="description" content="Desc"><script>window.__RSC__={{"html":"<div style=\"color:red\">{{placeholder}}</div>"}};</script></head><body><main><h1>{long_utf8}</h1></main></body></html>"#
+    );
+    fs::write(pub_dir.join("a/index.html"), &html).unwrap();
+    fs::write(pub_dir.join("b/index.html"), &html).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://utf8.example.com".to_string();
+    cfg.baseline_path = None;
+    cfg.gate.ignore_rules = vec!["duplicate_h1".to_string()];
+
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    // Script payload must NOT trigger template_artifact_leak
+    assert!(!res.report.findings.iter().any(|f| f.rule_id == "template_artifact_leak"));
+    // Ignored duplicate_h1 must be suppressed and omitted from JUnit failures
+    let junit = format_junit(&res.report);
+    assert!(!junit.contains("beetle.duplicate_h1"));
+    assert!(junit.contains("beetle.duplicate_title"));
 }
