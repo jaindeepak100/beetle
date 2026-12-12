@@ -1,0 +1,21 @@
+base_url = "https://saas.example.com"
+check_static_links = true
+
+[[declarative_facts]]
+entity_type = "product"
+predicate = "monthly_price"
+entity_selector = ".plan-id"
+value_selector = ".starter-price"
+unit = "USD"
+
+[[json_feeds]]
+path = "data/pricing.json"
+items_key = "plans"
+entity_type = "product"
+id_field = "slug"
+predicate = "monthly_price"
+value_field = "price_usd"
+unit = "USD"
+
+[gate]
+fail_on = ["P0", "P1"]

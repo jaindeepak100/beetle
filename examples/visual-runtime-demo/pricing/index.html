@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PulseMetrics Pricing</title>
+  <meta name="description" content="Simple transparent pricing for PulseMetrics teams." />
+  <meta property="og:title" content="PulseMetrics Pricing" />
+  <meta property="og:image" content="https://app.example.com/og.png" />
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; color: #0f172a; }
+    header nav { display: flex; gap: 16px; padding: 14px 24px; background: #0f172a; }
+    header nav a { color: #f8fafc; text-decoration: none; }
+    main { padding: 24px; }
+    /* Intentional computed-style outlier: serif 52px red H1 diverging from 36px system-ui on other pages */
+    h1 { font-family: Georgia, serif; font-size: 52px; color: #dc2626; }
+    .btn { padding: 10px 18px; background: #059669; color: #fff; border: 0; border-radius: 8px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <header><nav><a href="/">Home</a> <a href="/features">Features</a> <a href="/pricing">Pricing</a></nav></header>
+  <main>
+    <h1>Pricing Plans</h1>
+    <p>This page intentionally uses an inconsistent H1 font (Georgia 52px red) to trigger Beetle's computed_style_outlier check across routes.</p>
+    <button id="working-btn" class="btn" type="button" onclick="this.textContent='Selected!'">Select Plan</button>
+  </main>
+  <footer><a href="/features">Features</a> <a href="/pricing">Pricing</a></footer>
+</body>
+</html>

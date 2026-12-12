@@ -1,0 +1,9 @@
+{
+  "plans": [
+    {
+      "slug": "starter",
+      "name": "Starter Plan",
+      "price_usd": 129
+    }
+  ]
+}

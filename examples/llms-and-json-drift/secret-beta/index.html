@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Internal Beta — Do Not Index</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="description" content="Internal beta page that should not appear in llms.txt." />
+  <meta property="og:title" content="Internal Beta" />
+  <meta property="og:image" content="https://saas.example.com/og.png" />
+  <style>header nav { display: flex; gap: 12px; }</style>
+</head>
+<body>
+  <header><nav><a href="/">Home</a> <a href="/pricing">Pricing</a></nav></header>
+  <main>
+    <h1>Internal Beta Preview</h1>
+    <p>This page carries meta robots noindex, yet llms.txt accidentally links to it.</p>
+  </main>
+  <footer><a href="/pricing">Pricing</a></footer>
+</body>
+</html>

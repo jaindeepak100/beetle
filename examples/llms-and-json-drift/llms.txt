@@ -1,0 +1,8 @@
+# SaaS Example
+
+> Official developer documentation and pricing index for AI agents.
+
+## Core Pages
+- [Pricing](https://saas.example.com/pricing): Current monthly plan pricing
+- [Missing API Guide](https://saas.example.com/docs/missing-guide): Intentional broken link in llms.txt
+- [Internal Beta](https://saas.example.com/secret-beta): Intentional link to a noindex page
