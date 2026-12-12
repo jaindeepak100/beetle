@@ -69,6 +69,8 @@ pub struct BeetleConfig {
     pub relative_tolerance_pct: f64,
     #[serde(default)]
     pub unit_conversions: BTreeMap<String, BTreeMap<String, f64>>,
+    #[serde(default)]
+    pub source_map: BTreeMap<String, String>,
     pub homepage_soft_404_title: Option<String>,
     #[serde(default)]
     pub check_static_links: bool,
@@ -106,6 +108,7 @@ impl Default for BeetleConfig {
             numeric_tolerance: default_tolerance(),
             relative_tolerance_pct: 0.0,
             unit_conversions: BTreeMap::new(),
+            source_map: BTreeMap::new(),
             homepage_soft_404_title: None,
             check_static_links: true,
             declarative_facts: Vec::new(),

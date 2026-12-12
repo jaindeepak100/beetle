@@ -1,11 +1,10 @@
 use crate::config::BeetleConfig;
-use crate::ingest::parse_robots_disallow;
+use crate::ingest::RobotsRules;
 use crate::ir::{
     create_finding, normalize_route_path, DetectionMethod, Evidence, Finding, Severity, SiteGraph,
     SourceType,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs;
 use std::path::Path;
 
 fn is_noindex(robots: Option<&str>) -> bool {
@@ -29,6 +28,7 @@ pub fn check(
     config: &BeetleConfig,
     sitemap_urls: &BTreeSet<String>,
     static_root: Option<&Path>,
+    robots_rules: Option<&RobotsRules>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut h1_index: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -567,41 +567,38 @@ pub fn check(
             }
         }
 
-        // 7b. robots.txt Disallow blocking sitemap URLs
-        if let Some(root) = static_root {
-            let robots_path = root.join("robots.txt");
-            if robots_path.exists() {
-                if let Ok(robots_txt) = fs::read_to_string(&robots_path) {
-                    let disallows = parse_robots_disallow(&robots_txt);
-                    if !disallows.is_empty() {
-                        for sm_path in &sitemap_paths {
-                            if let Some(rule) = disallows.iter().find(|d| {
-                                *d == "/" || sm_path.starts_with(d.as_str())
-                            }) {
-                                findings.push(create_finding(
-                                    "robots_blocks_sitemap_url",
-                                    Severity::P1,
-                                    DetectionMethod::Deterministic,
-                                    &format!("robots::{sm_path}"),
-                                    format!("robots.txt blocks sitemap URL {sm_path} (Disallow: {rule})"),
-                                    format!("Route {sm_path} is submitted in sitemap XML but disallowed by robots.txt rule \"Disallow: {rule}\"."),
-                                    vec![Evidence {
-                                        route: Some(sm_path.clone()),
-                                        selector: Some("robots.txt".to_string()),
-                                        excerpt: Some(format!("Disallow: {rule}")),
-                                        observed_value: Some(serde_json::json!(rule)),
-                                        source_type: Some(SourceType::Build),
-                                        source_location: None,
-                                        observation_id: None,
-                                    }],
-                                    vec![sm_path.clone()],
-                                    vec![],
-                                    vec![],
-                                    Some("Remove the blocked URL from sitemap XML or relax the conflicting robots.txt Disallow rule.".to_string()),
-                                    "beetle:structural",
-                                ));
-                            }
-                        }
+        // 7b. robots.txt RFC 9309 (Allow/Disallow + wildcards) blocking sitemap URLs (both static & live!)
+        if let Some(rules) = robots_rules {
+            if !rules.is_empty() {
+                let src_type = if static_root.is_some() {
+                    SourceType::Build
+                } else {
+                    SourceType::Live
+                };
+                for sm_path in &sitemap_paths {
+                    if let Some(disallow_pat) = rules.blocked_by(sm_path) {
+                        findings.push(create_finding(
+                            "robots_blocks_sitemap_url",
+                            Severity::P1,
+                            DetectionMethod::Deterministic,
+                            &format!("robots::{sm_path}"),
+                            format!("robots.txt blocks sitemap URL {sm_path} (Disallow: {disallow_pat})"),
+                            format!("Route {sm_path} is submitted in sitemap XML but blocked by robots.txt rule \"Disallow: {disallow_pat}\"."),
+                            vec![Evidence {
+                                route: Some(sm_path.clone()),
+                                selector: Some("robots.txt".to_string()),
+                                excerpt: Some(format!("Disallow: {disallow_pat}")),
+                                observed_value: Some(serde_json::json!(disallow_pat)),
+                                source_type: Some(src_type),
+                                source_location: None,
+                                observation_id: None,
+                            }],
+                            vec![sm_path.clone()],
+                            vec![],
+                            vec![],
+                            Some("Remove the blocked URL from sitemap XML or add a more specific Allow rule in robots.txt.".to_string()),
+                            "beetle:structural",
+                        ));
                     }
                 }
             }

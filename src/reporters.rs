@@ -196,14 +196,69 @@ struct AgentCluster {
     rule_id: String,
     severity: Severity,
     template: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_template: Option<String>,
     affected_count: usize,
     sample_routes: Vec<String>,
     example_title: String,
     remediation: Option<String>,
 }
 
+/// Resolve a Beetle template ID (e.g. `tmpl:products/:slug`) to a source file path
+/// using explicit `beetle.toml` `[source_map]` first, then common Next.js/Astro/SvelteKit conventions.
+pub fn resolve_source_template(
+    template_id: &str,
+    source_map: &BTreeMap<String, String>,
+) -> Option<String> {
+    if let Some(mapped) = source_map.get(template_id) {
+        return Some(mapped.clone());
+    }
+    let clean = template_id.strip_prefix("tmpl:")?;
+    let candidates: Vec<String> = if clean == "home" {
+        vec![
+            "app/page.tsx",
+            "src/app/page.tsx",
+            "pages/index.tsx",
+            "src/pages/index.tsx",
+            "src/pages/index.astro",
+            "src/routes/+page.svelte",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    } else if let Some(prefix) = clean.strip_suffix("/:slug") {
+        vec![
+            format!("app/{prefix}/[slug]/page.tsx"),
+            format!("src/app/{prefix}/[slug]/page.tsx"),
+            format!("pages/{prefix}/[slug].tsx"),
+            format!("src/pages/{prefix}/[slug].tsx"),
+            format!("src/pages/{prefix}/[slug].astro"),
+            format!("src/routes/{prefix}/[slug]/+page.svelte"),
+        ]
+    } else {
+        vec![
+            format!("app/{clean}/page.tsx"),
+            format!("src/app/{clean}/page.tsx"),
+            format!("pages/{clean}.tsx"),
+            format!("src/pages/{clean}.tsx"),
+            format!("src/pages/{clean}.astro"),
+            format!("src/routes/{clean}/+page.svelte"),
+        ]
+    };
+    candidates
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
+}
+
 /// Compact, token-efficient JSON fix manifest specifically designed for AI coding agents.
 pub fn format_agent_manifest(report: &GateReport) -> String {
+    format_agent_manifest_with_source_map(report, &BTreeMap::new())
+}
+
+pub fn format_agent_manifest_with_source_map(
+    report: &GateReport,
+    source_map: &BTreeMap<String, String>,
+) -> String {
     let mut clusters: BTreeMap<(String, String), Vec<&Finding>> = BTreeMap::new();
     for f in &report.findings {
         if f.status == FindingStatus::Suppressed || f.status == FindingStatus::Resolved {
@@ -228,10 +283,12 @@ pub fn format_agent_manifest(report: &GateReport) -> String {
                 .into_iter()
                 .take(5)
                 .collect();
+            let source_template = resolve_source_template(&template, source_map);
             AgentCluster {
                 rule_id,
                 severity: first.severity,
                 template,
+                source_template,
                 affected_count: items.len(),
                 sample_routes,
                 example_title: first.title.clone(),

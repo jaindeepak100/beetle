@@ -1,10 +1,16 @@
 use beetle_qa::baseline::{apply_baseline_diff, load_baseline, save_baseline};
 use beetle_qa::comparability::{compare_facts, compare_facts_with_config, ComparabilityOutcome};
 use beetle_qa::config::{BeetleConfig, DeclarativeFactRule};
-use beetle_qa::ingest::{assert_safe_url, render_with_external_cmd, resolve_and_validate_url};
+use beetle_qa::derive_origin_from_url;
+use beetle_qa::ingest::{
+    assert_safe_url, render_with_external_cmd, resolve_and_validate_url, split_command_args,
+    RobotsRules,
+};
 use beetle_qa::ir::{FactNode, FindingStatus, GraphContribution, ObservationNode, SiteGraph, SourceType};
-use beetle_qa::mcp::handle_mcp_request;
-use beetle_qa::reporters::{format_agent_manifest, format_markdown, format_sarif};
+use beetle_qa::mcp::{handle_mcp_request, handle_mcp_request_with_cache, McpSessionCache};
+use beetle_qa::reporters::{
+    format_agent_manifest, format_agent_manifest_with_source_map, format_markdown, format_sarif,
+};
 use beetle_qa::run_beetle;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -550,4 +556,112 @@ fn tier2_orphan_click_depth_meta_og_and_robots_sitemap_parity() {
     ] {
         assert!(rules.contains(expected), "Missing expected SEO/topology rule: {expected} (found: {rules:?})");
     }
+}
+
+
+#[test]
+fn tier1_robots_rfc9309_precedence_and_quoted_cmd_and_origin_derivation() {
+    // RFC 9309: Disallow: / + Allow: /blog/ must NOT block /blog/post
+    let rules = RobotsRules::parse(
+        "User-agent: *\nDisallow: /\nAllow: /blog/\nDisallow: /*?sort=\nAllow: /exact$\n",
+    );
+    assert!(rules.blocked_by("/private").is_some());
+    assert!(rules.blocked_by("/blog/hello").is_none());
+    assert!(rules.blocked_by("/shop?sort=asc").is_some());
+    assert!(rules.blocked_by("/exact").is_none());
+    assert!(rules.blocked_by("/exact/sub").is_some());
+
+    // Quoted paths in --render-cmd
+    let args = split_command_args(r#"node "/Users/dev/my project/render.mjs" --headless"#);
+    assert_eq!(args, vec!["node", "/Users/dev/my project/render.mjs", "--headless"]);
+
+    // Auto-derive base_url origin for live --crawl
+    assert_eq!(
+        derive_origin_from_url("https://mysite.com/docs/intro?a=1"),
+        Some("https://mysite.com".to_string())
+    );
+    assert_eq!(
+        derive_origin_from_url("http://localhost:3000/pricing"),
+        Some("http://localhost:3000".to_string())
+    );
+}
+
+#[test]
+fn tier2_json_ld_scopes_and_source_map_and_mcp_annotations_cache() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("us/pro")).unwrap();
+    fs::create_dir_all(pub_dir.join("ca/pro")).unwrap();
+
+    // Same GTIN & currency (USD), but different areaServed (US vs CA) => NOT_COMPARABLE (zero false positives!)
+    fs::write(
+        pub_dir.join("us/pro/index.html"),
+        r#"<!doctype html><html lang="en-US"><head><title>Pro US</title><meta name="description" content="US"><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Pro Plan","gtin13":"0012345678905","offers":{"@type":"Offer","price":"99","priceCurrency":"USD","areaServed":"US","priceValidUntil":"2026-12-31"}}</script></head><body><main><h1>Pro US</h1></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("ca/pro/index.html"),
+        r#"<!doctype html><html lang="en-CA"><head><title>Pro CA</title><meta name="description" content="CA"><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Pro Plan","gtin13":"0012345678905","offers":{"@type":"Offer","price":"129","priceCurrency":"USD","areaServed":"CA","priceValidUntil":"2026-12-31"}}</script></head><body><main><h1>Pro CA</h1></main></body></html>"#,
+    ).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://global.example.com".to_string();
+    cfg.baseline_path = None;
+    cfg.source_map
+        .insert("tmpl:us/:slug".to_string(), "src/app/[region]/[plan]/page.tsx".to_string());
+
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(
+        !res.report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "cross_route_fact_contradiction"),
+        "Scoped US vs CA offers must not trigger a false contradiction"
+    );
+
+    // Verify source_template appears in --agent manifest
+    let agent: serde_json::Value =
+        serde_json::from_str(&format_agent_manifest_with_source_map(&res.report, &cfg.source_map))
+            .unwrap();
+    let clusters = agent["root_cause_clusters"].as_array().unwrap();
+    assert!(
+        clusters
+            .iter()
+            .any(|c| c["source_template"] == "src/app/[region]/[plan]/page.tsx"),
+        "Expected source_template in agent manifest clusters: {clusters:?}"
+    );
+
+    // Verify MCP tools/list has readOnlyHint: true and McpSessionCache serves consecutive calls
+    let mut cache = McpSessionCache::new();
+    let list = handle_mcp_request_with_cache(
+        &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        &mut cache,
+    )
+    .unwrap();
+    for tool in list["result"]["tools"].as_array().unwrap() {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    }
+
+    let gate_call = handle_mcp_request_with_cache(
+        &serde_json::json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"beetle_gate","arguments":{"dir": pub_dir.to_string_lossy()}}
+        }),
+        &mut cache,
+    )
+    .unwrap();
+    assert!(gate_call["result"]["isError"].is_null());
+
+    // Second call (beetle_graph) hits session cache without re-scanning
+    let graph_call = handle_mcp_request_with_cache(
+        &serde_json::json!({
+            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"beetle_graph","arguments":{"dir": pub_dir.to_string_lossy()}}
+        }),
+        &mut cache,
+    )
+    .unwrap();
+    let g_json: serde_json::Value =
+        serde_json::from_str(graph_call["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(g_json["entities"], 1);
 }

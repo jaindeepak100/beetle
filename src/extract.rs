@@ -10,6 +10,7 @@ use regex::Regex;
 use scraper::{Html, Selector};
 use std::collections::{BTreeMap, BTreeSet};
 
+static SEL_HTML: Lazy<Selector> = Lazy::new(|| Selector::parse("html").unwrap());
 static SEL_TITLE: Lazy<Selector> = Lazy::new(|| Selector::parse("title").unwrap());
 static SEL_META_DESC: Lazy<Selector> =
     Lazy::new(|| Selector::parse("meta[name=\"description\"]").unwrap());
@@ -172,12 +173,62 @@ fn json_types(block: &serde_json::Value) -> Vec<String> {
     }
 }
 
+fn normalize_schema_id(raw: &str) -> String {
+    if let Ok(u) = url::Url::parse(raw) {
+        let mut combined = u.path().trim_matches('/').to_string();
+        if let Some(frag) = u.fragment() {
+            if !frag.is_empty() {
+                if !combined.is_empty() {
+                    combined.push('-');
+                }
+                combined.push_str(frag);
+            }
+        }
+        if !combined.is_empty() {
+            return slugify(&combined);
+        }
+    }
+    slugify(raw)
+}
+
+fn extract_area_served(val: &serde_json::Value) -> Option<String> {
+    let area = val.get("areaServed")?;
+    if let Some(s) = area.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(name) = json_str(area, "name") {
+        return Some(name);
+    }
+    if let Some(arr) = area.as_array() {
+        if let Some(first) = arr.first() {
+            return first
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .or_else(|| json_str(first, "name"));
+        }
+    }
+    None
+}
+
 /// Zero-config SiteGraph auto-hydration from standard Schema.org JSON-LD blocks.
 /// Emits Entity, Fact, and Observation nodes automatically so Day-1 scans index entities and catch
 /// cross-route contradictions without requiring manual `[[declarative_facts]]` selectors.
+///
+/// Identity precedence:
+/// - Product: `gtin*` -> `sku` -> `@id` -> `slugify(name)`
+/// - Other types: `@id` -> `slugify(name/headline)`
+///
+/// Scope & temporal extraction:
+/// - `scope["lang"]` from `inLanguage` (or `<html lang>`)
+/// - `scope["area"]` from `areaServed` / `offers.areaServed`
+/// - `valid_until` from `offers.priceValidUntil`
 fn hydrate_json_ld_facts(
     blocks: &[serde_json::Value],
     page: &PagePayload,
+    page_lang: Option<&str>,
     now: &str,
     contrib: &mut GraphContribution,
 ) {
@@ -187,7 +238,9 @@ fn hydrate_json_ld_facts(
                          predicate: &str,
                          value: serde_json::Value,
                          datatype: &str,
-                         unit: Option<String>| {
+                         unit: Option<String>,
+                         scope: BTreeMap<String, String>,
+                         valid_until: Option<String>| {
         if slug.is_empty() {
             return;
         }
@@ -228,9 +281,9 @@ fn hydrate_json_ld_facts(
             value,
             datatype: datatype.to_string(),
             unit,
-            scope: BTreeMap::new(),
+            scope,
             valid_from: None,
-            valid_until: None,
+            valid_until,
             observation_ids: vec![obs_id],
         });
     };
@@ -241,11 +294,29 @@ fn hydrate_json_ld_facts(
             continue;
         }
 
-        // Product (offers.price, offers.availability, aggregateRating)
+        let mut base_scope = BTreeMap::new();
+        if let Some(lang) = json_str(block, "inLanguage")
+            .or_else(|| page_lang.map(|s| s.to_string()))
+        {
+            base_scope.insert("lang".to_string(), lang.to_ascii_lowercase());
+        }
+        if let Some(area) = extract_area_served(block) {
+            base_scope.insert("area".to_string(), area.to_ascii_lowercase());
+        }
+
+        // Product (gtin* -> sku -> @id -> name; extracts priceValidUntil & areaServed)
         if types.iter().any(|t| t == "Product") {
             let name = json_str(block, "name").unwrap_or_default();
-            let raw_key = json_str(block, "sku").unwrap_or_else(|| name.clone());
-            let slug = slugify(&raw_key);
+            let slug = json_str(block, "gtin")
+                .or_else(|| json_str(block, "gtin13"))
+                .or_else(|| json_str(block, "gtin14"))
+                .or_else(|| json_str(block, "gtin12"))
+                .or_else(|| json_str(block, "gtin8"))
+                .or_else(|| json_str(block, "sku"))
+                .map(|k| slugify(&k))
+                .or_else(|| json_str(block, "@id").map(|id| normalize_schema_id(&id)))
+                .unwrap_or_else(|| slugify(&name));
+
             if let Some(offers) = block.get("offers") {
                 let offer_list: Vec<&serde_json::Value> = if let Some(arr) = offers.as_array() {
                     arr.iter().collect()
@@ -253,6 +324,11 @@ fn hydrate_json_ld_facts(
                     vec![offers]
                 };
                 if let Some(first_offer) = offer_list.first() {
+                    let mut offer_scope = base_scope.clone();
+                    if let Some(area) = extract_area_served(first_offer) {
+                        offer_scope.insert("area".to_string(), area.to_ascii_lowercase());
+                    }
+                    let valid_until = json_str(first_offer, "priceValidUntil");
                     if let Some(price) = json_num(first_offer, "price") {
                         let currency = json_str(first_offer, "priceCurrency");
                         push_fact(
@@ -263,6 +339,8 @@ fn hydrate_json_ld_facts(
                             serde_json::json!(price),
                             "currency",
                             currency,
+                            offer_scope.clone(),
+                            valid_until.clone(),
                         );
                     }
                     if let Some(avail) = json_str(first_offer, "availability") {
@@ -275,6 +353,8 @@ fn hydrate_json_ld_facts(
                             serde_json::Value::String(clean_avail),
                             "string",
                             None,
+                            offer_scope,
+                            valid_until,
                         );
                     }
                 }
@@ -289,6 +369,8 @@ fn hydrate_json_ld_facts(
                         serde_json::json!(rv),
                         "number",
                         None,
+                        base_scope.clone(),
+                        None,
                     );
                 }
                 if let Some(rc) = json_num(rating, "reviewCount") {
@@ -300,15 +382,19 @@ fn hydrate_json_ld_facts(
                         serde_json::json!(rc),
                         "number",
                         None,
+                        base_scope.clone(),
+                        None,
                     );
                 }
             }
         }
 
-        // Event / SportsEvent (startDate, location)
+        // Event / SportsEvent (@id -> name)
         if types.iter().any(|t| t == "Event" || t == "SportsEvent") {
             let name = json_str(block, "name").unwrap_or_default();
-            let slug = slugify(&name);
+            let slug = json_str(block, "@id")
+                .map(|id| normalize_schema_id(&id))
+                .unwrap_or_else(|| slugify(&name));
             if let Some(start) = json_str(block, "startDate") {
                 push_fact(
                     "event",
@@ -317,6 +403,8 @@ fn hydrate_json_ld_facts(
                     "start_date",
                     serde_json::Value::String(start),
                     "string",
+                    None,
+                    base_scope.clone(),
                     None,
                 );
             }
@@ -332,14 +420,18 @@ fn hydrate_json_ld_facts(
                     serde_json::Value::String(loc_name),
                     "string",
                     None,
+                    base_scope.clone(),
+                    None,
                 );
             }
         }
 
-        // Organization (name, url)
+        // Organization (@id -> name)
         if types.iter().any(|t| t == "Organization") {
             let name = json_str(block, "name").unwrap_or_default();
-            let slug = slugify(&name);
+            let slug = json_str(block, "@id")
+                .map(|id| normalize_schema_id(&id))
+                .unwrap_or_else(|| slugify(&name));
             if let Some(url_val) = json_str(block, "url") {
                 push_fact(
                     "organization",
@@ -349,11 +441,13 @@ fn hydrate_json_ld_facts(
                     serde_json::Value::String(url_val.trim_end_matches('/').to_string()),
                     "string",
                     None,
+                    base_scope.clone(),
+                    None,
                 );
             }
         }
 
-        // Article / NewsArticle / BlogPosting (datePublished, author)
+        // Article / NewsArticle / BlogPosting (@id -> headline/name)
         if types
             .iter()
             .any(|t| matches!(t.as_str(), "Article" | "NewsArticle" | "BlogPosting"))
@@ -361,7 +455,9 @@ fn hydrate_json_ld_facts(
             let headline = json_str(block, "headline")
                 .or_else(|| json_str(block, "name"))
                 .unwrap_or_default();
-            let slug = slugify(&headline);
+            let slug = json_str(block, "@id")
+                .map(|id| normalize_schema_id(&id))
+                .unwrap_or_else(|| slugify(&headline));
             if let Some(dp) = json_str(block, "datePublished") {
                 push_fact(
                     "article",
@@ -370,6 +466,8 @@ fn hydrate_json_ld_facts(
                     "date_published",
                     serde_json::Value::String(dp),
                     "string",
+                    None,
+                    base_scope.clone(),
                     None,
                 );
             }
@@ -385,14 +483,18 @@ fn hydrate_json_ld_facts(
                     serde_json::Value::String(author_name),
                     "string",
                     None,
+                    base_scope.clone(),
+                    None,
                 );
             }
         }
 
-        // Person (jobTitle)
+        // Person (@id -> name)
         if types.iter().any(|t| t == "Person") {
             let name = json_str(block, "name").unwrap_or_default();
-            let slug = slugify(&name);
+            let slug = json_str(block, "@id")
+                .map(|id| normalize_schema_id(&id))
+                .unwrap_or_else(|| slugify(&name));
             if let Some(role) = json_str(block, "jobTitle") {
                 push_fact(
                     "person",
@@ -401,6 +503,8 @@ fn hydrate_json_ld_facts(
                     "job_title",
                     serde_json::Value::String(role),
                     "string",
+                    None,
+                    base_scope.clone(),
                     None,
                 );
             }
@@ -894,7 +998,13 @@ pub fn extract_page_compiled(
 
     // Zero-config SiteGraph auto-hydration from JSON-LD
     if !json_ld_blocks.is_empty() {
-        hydrate_json_ld_facts(&json_ld_blocks, page, &now, &mut contrib);
+        let page_lang = doc
+            .select(&SEL_HTML)
+            .next()
+            .and_then(|el| el.value().attr("lang"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        hydrate_json_ld_facts(&json_ld_blocks, page, page_lang.as_deref(), &now, &mut contrib);
     }
 
     // Precompiled declarative zero-code fact extraction from beetle.toml

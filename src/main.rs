@@ -1,7 +1,9 @@
 use beetle_qa::baseline::{load_baseline, save_baseline};
 use beetle_qa::config::BeetleConfig;
 use beetle_qa::mcp::run_mcp_stdio;
-use beetle_qa::reporters::{format_agent_manifest, format_json, format_markdown, format_sarif};
+use beetle_qa::reporters::{
+    format_agent_manifest_with_source_map, format_json, format_markdown, format_sarif,
+};
 use beetle_qa::{run_beetle, run_beetle_with_live, LiveOptions};
 use clap::{Parser, Subcommand};
 use std::fs;
@@ -142,13 +144,19 @@ fn load_and_override(
     cfg
 }
 
-fn emit_report(report: &beetle_qa::baseline::GateReport, json: bool, sarif: bool, agent: bool) {
+fn emit_report(
+    report: &beetle_qa::baseline::GateReport,
+    cfg: &BeetleConfig,
+    json: bool,
+    sarif: bool,
+    agent: bool,
+) {
     if json {
         print!("{}", format_json(report));
     } else if sarif {
         print!("{}", format_sarif(report));
     } else if agent {
-        print!("{}", format_agent_manifest(report));
+        print!("{}", format_agent_manifest_with_source_map(report, &cfg.source_map));
     } else {
         print!("{}", format_markdown(report));
     }
@@ -180,7 +188,7 @@ fail_on_regression = true
         Commands::Fast { dir, config, base_url, baseline, max_pages, json, sarif, agent } => {
             let cfg = load_and_override(config, dir, base_url, baseline, max_pages);
             match run_beetle("fast", &cfg, &[]) {
-                Ok(res) => emit_report(&res.report, json, sarif, agent),
+                Ok(res) => emit_report(&res.report, &cfg, json, sarif, agent),
                 Err(e) => {
                     eprintln!("Beetle error: {e}");
                     process::exit(1);
@@ -201,7 +209,16 @@ fail_on_regression = true
             sarif,
             agent,
         } => {
-            let mut cfg = load_and_override(config, None, base_url, None, max_pages);
+            let urls: Vec<String> = url
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let effective_base = base_url.or_else(|| {
+                urls.first()
+                    .and_then(|u| beetle_qa::derive_origin_from_url(u))
+            });
+            let mut cfg = load_and_override(config, None, effective_base, None, max_pages);
             cfg.allow_localhost = allow_localhost;
             if let Some(rc) = render_cmd {
                 cfg.render_cmd = Some(rc);
@@ -209,10 +226,9 @@ fail_on_regression = true
             if let Some(lc) = librecrawl_json {
                 cfg.librecrawl_json_path = Some(lc);
             }
-            let urls: Vec<String> = url.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             let opts = LiveOptions { crawl, max_depth };
             match run_beetle_with_live("live", &cfg, &urls, &opts) {
-                Ok(res) => emit_report(&res.report, json, sarif, agent),
+                Ok(res) => emit_report(&res.report, &cfg, json, sarif, agent),
                 Err(e) => {
                     eprintln!("Beetle error: {e}");
                     process::exit(1);
@@ -223,7 +239,7 @@ fail_on_regression = true
             let cfg = load_and_override(config, dir, base_url, baseline, max_pages);
             match run_beetle("fast", &cfg, &[]) {
                 Ok(res) => {
-                    emit_report(&res.report, json, sarif, agent);
+                    emit_report(&res.report, &cfg, json, sarif, agent);
                     if !res.report.passed {
                         process::exit(2);
                     }

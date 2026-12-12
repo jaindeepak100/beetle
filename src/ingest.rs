@@ -2,12 +2,13 @@ use crate::ir::{normalize_route_path, SourceLocation, SourceType};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 use walkdir::WalkDir;
 
@@ -27,26 +28,198 @@ pub struct PagePayload {
     pub source_location: Option<SourceLocation>,
 }
 
-/// Parse `Disallow:` path prefixes for `User-agent: *` from a `robots.txt` file.
-pub fn parse_robots_disallow(content: &str) -> Vec<String> {
-    let mut disallows = Vec::new();
-    let mut in_wildcard = false;
-    for raw_line in content.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            if key == "user-agent" {
-                in_wildcard = val == "*";
-            } else if key == "disallow" && in_wildcard && !val.is_empty() {
-                disallows.push(val.to_string());
+/// RFC 9309-compliant `robots.txt` rules for `User-agent: *` supporting `Allow`, `Disallow`,
+/// `*` wildcards, `$` end-anchors, and longest-match precedence (ties favor `Allow`).
+#[derive(Debug, Clone, Default)]
+pub struct RobotsRules {
+    rules: Vec<(bool, String)>, // (is_allow, pattern)
+}
+
+impl RobotsRules {
+    pub fn parse(content: &str) -> Self {
+        let mut rules = Vec::new();
+        let mut in_wildcard = false;
+        let mut saw_rule_in_group = false;
+
+        for raw_line in content.lines() {
+            let line = raw_line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                if key == "user-agent" {
+                    if saw_rule_in_group {
+                        in_wildcard = false;
+                        saw_rule_in_group = false;
+                    }
+                    if val == "*" {
+                        in_wildcard = true;
+                    }
+                } else if in_wildcard && (key == "disallow" || key == "allow") {
+                    saw_rule_in_group = true;
+                    if !val.is_empty() {
+                        rules.push((key == "allow", val.to_string()));
+                    }
+                }
             }
         }
+        Self { rules }
     }
-    disallows
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// Returns `Some(disallow_pattern)` if the path is blocked by `robots.txt`,
+    /// or `None` if allowed (including when a longer or equal-length `Allow:` wins).
+    pub fn blocked_by(&self, path: &str) -> Option<String> {
+        let mut best_match: Option<(usize, bool, &str)> = None;
+        for (is_allow, pat) in &self.rules {
+            if robots_pattern_matches(pat, path) {
+                let specificity = pat.len();
+                let replace = match best_match {
+                    None => true,
+                    Some((best_len, best_allow, _)) => {
+                        specificity > best_len || (specificity == best_len && *is_allow && !best_allow)
+                    }
+                };
+                if replace {
+                    best_match = Some((specificity, *is_allow, pat.as_str()));
+                }
+            }
+        }
+        match best_match {
+            Some((_, false, pat)) => Some(pat.to_string()),
+            _ => None,
+        }
+    }
+}
+
+fn robots_pattern_matches(pattern: &str, path: &str) -> bool {
+    let anchored_end = pattern.ends_with('$');
+    let body = if anchored_end {
+        &pattern[..pattern.len() - 1]
+    } else {
+        pattern
+    };
+
+    // Fast path: no wildcard '*'
+    if !body.contains('*') {
+        return if anchored_end {
+            path == body
+        } else {
+            path.starts_with(body)
+        };
+    }
+
+    // Wildcard matching: split by '*' and match segments sequentially
+    let parts: Vec<&str> = body.split('*').collect();
+    let mut pos = 0usize;
+    for (idx, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if idx == 0 {
+            if !path.starts_with(part) {
+                return false;
+            }
+            pos = part.len();
+        } else if let Some(found) = path[pos..].find(part) {
+            pos += found + part.len();
+        } else {
+            return false;
+        }
+    }
+    if anchored_end {
+        if let Some(last) = parts.last() {
+            if !last.is_empty() {
+                return path.ends_with(last);
+            }
+        }
+        return pos == path.len();
+    }
+    true
+}
+
+/// Shell-aware argument splitter handling single and double quotes (fixes `split_whitespace` bug).
+pub fn split_command_args(cmd: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in cmd.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if ch.is_whitespace() && !in_single && !in_double {
+            if !cur.is_empty() {
+                args.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        cur.push(ch);
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    args
+}
+
+/// Thread-safe HTTP client pool keyed by pinned `(hostname, SocketAddr)`.
+/// Reuses TCP/TLS keep-alive connections across pages while preserving DNS-pinning SSRF safety.
+#[derive(Default)]
+pub struct LiveClientPool {
+    clients: Mutex<HashMap<Option<(String, SocketAddr)>, reqwest::blocking::Client>>,
+}
+
+impl LiveClientPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get_or_build(
+        &self,
+        pinned: Option<(String, SocketAddr)>,
+    ) -> Result<reqwest::blocking::Client, String> {
+        let mut guard = self
+            .clients
+            .lock()
+            .map_err(|_| "LiveClientPool lock poisoned".to_string())?;
+        if let Some(existing) = guard.get(&pinned) {
+            return Ok(existing.clone());
+        }
+        let mut builder = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(12))
+            .pool_max_idle_per_host(8)
+            .user_agent("BeetleBot/0.2 (+https://github.com/jaindeepak100/beetle)");
+        if let Some((ref host, addr)) = pinned {
+            builder = builder.resolve(host, addr);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+        guard.insert(pinned, client.clone());
+        Ok(client)
+    }
 }
 
 pub fn is_blocked_ip(ip: IpAddr, allow_localhost: bool) -> bool {
@@ -135,21 +308,6 @@ pub fn resolve_and_validate_url(
 
 pub fn assert_safe_url(raw_url: &str, allow_localhost: bool) -> Result<url::Url, String> {
     resolve_and_validate_url(raw_url, allow_localhost).map(|(u, _)| u)
-}
-
-fn build_pinned_client(
-    pinned: Option<&(String, SocketAddr)>,
-) -> Result<reqwest::blocking::Client, String> {
-    let mut builder = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .user_agent("BeetleBot/0.2 (+https://github.com/jaindeepak100/beetle)");
-    if let Some((host, addr)) = pinned {
-        builder = builder.resolve(host, *addr);
-    }
-    builder
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))
 }
 
 pub fn discover_static_html(root_dir: &Path, max_pages: usize) -> (Vec<PathBuf>, BTreeSet<String>) {
@@ -251,9 +409,9 @@ pub fn read_static_page(root: &Path, file: &Path, base_url: &str) -> Option<Page
     })
 }
 
-/// SSRF-hardened, DNS-pinned live HTTP page fetcher.
-/// Re-validates and pins the resolved IP on every redirect hop to prevent TOCTOU DNS rebinding.
-pub fn fetch_safe_live_page(
+/// SSRF-hardened, DNS-pinned live HTTP page fetcher using a pooled keep-alive client.
+pub fn fetch_safe_live_page_pooled(
+    pool: &LiveClientPool,
     target_url: &str,
     base_url: &str,
     allow_localhost: bool,
@@ -263,7 +421,7 @@ pub fn fetch_safe_live_page(
 
     for hop in 0..=5 {
         let (_parsed, pinned) = resolve_and_validate_url(&current, allow_localhost)?;
-        let client = build_pinned_client(pinned.as_ref())?;
+        let client = pool.get_or_build(pinned)?;
         let resp = client
             .get(&current)
             .send()
@@ -318,9 +476,41 @@ pub fn fetch_safe_live_page(
     Err(format!("Failed to fetch {target_url}"))
 }
 
-/// Discover URLs from a remote `{origin}/sitemap.xml` (supporting `<urlset>` and 1-level `<sitemapindex>`)
-/// using DNS-pinned SSRF-guarded requests.
+pub fn fetch_safe_live_page(
+    target_url: &str,
+    base_url: &str,
+    allow_localhost: bool,
+) -> Result<PagePayload, String> {
+    let pool = LiveClientPool::new();
+    fetch_safe_live_page_pooled(&pool, target_url, base_url, allow_localhost)
+}
+
+/// Fetch and parse remote `{origin}/robots.txt` using the DNS-pinned keep-alive pool.
+pub fn fetch_remote_robots_rules(
+    pool: &LiveClientPool,
+    seed_url: &str,
+    allow_localhost: bool,
+) -> Option<RobotsRules> {
+    let parsed = url::Url::parse(seed_url).ok()?;
+    let robots_url = parsed.join("/robots.txt").ok()?;
+    let (_u, pinned) = resolve_and_validate_url(robots_url.as_str(), allow_localhost).ok()?;
+    let client = pool.get_or_build(pinned).ok()?;
+    let resp = client.get(robots_url.as_str()).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.text().ok()?;
+    let rules = RobotsRules::parse(&body);
+    if rules.is_empty() {
+        None
+    } else {
+        Some(rules)
+    }
+}
+
+/// Discover URLs from remote `{origin}/sitemap.xml` using the DNS-pinned keep-alive pool.
 pub fn fetch_remote_sitemap_urls(
+    pool: &LiveClientPool,
     seed_url: &str,
     allow_localhost: bool,
     max_urls: usize,
@@ -335,7 +525,7 @@ pub fn fetch_remote_sitemap_urls(
 
     let fetch_xml = |target: &str| -> Option<String> {
         let (_u, pinned) = resolve_and_validate_url(target, allow_localhost).ok()?;
-        let client = build_pinned_client(pinned.as_ref()).ok()?;
+        let client = pool.get_or_build(pinned).ok()?;
         let resp = client.get(target).send().ok()?;
         if !resp.status().is_success() {
             return None;
@@ -382,69 +572,118 @@ pub fn fetch_remote_sitemap_urls(
     urls
 }
 
-/// Opt-in external JS/SPA render hook (`--render-cmd`).
-/// Validates the target URL with Beetle's SSRF guard first, then invokes the user-provided
-/// command (e.g. `node ./render-spa.mjs`) piping `{"url":"..."}` on stdin and reading
-/// the post-hydration HTML from stdout.
+/// Persistent NDJSON worker for `--render-cmd`.
+/// Launches the external browser renderer ONCE per crawl and streams `{"url":"..."}\n` -> `{"html":"..."}\n`
+/// across pages instead of spawning Node + Chromium per URL.
+pub struct PersistentRenderer {
+    cmd_str: String,
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl PersistentRenderer {
+    pub fn spawn(render_cmd: &str) -> Result<Self, String> {
+        let parts = split_command_args(render_cmd);
+        if parts.is_empty() {
+            return Err("Empty --render-cmd command".to_string());
+        }
+        let mut child = Command::new(&parts[0])
+            .args(&parts[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("Failed spawning persistent renderer `{render_cmd}`: {e}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Failed opening renderer stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Failed opening renderer stdout".to_string())?;
+        Ok(Self {
+            cmd_str: render_cmd.to_string(),
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        })
+    }
+
+    pub fn render_page(
+        &mut self,
+        target_url: &str,
+        base_url: &str,
+        allow_localhost: bool,
+    ) -> Result<PagePayload, String> {
+        assert_safe_url(target_url, allow_localhost)?;
+        let req_line = serde_json::json!({ "url": target_url }).to_string();
+        writeln!(self.stdin, "{req_line}")
+            .and_then(|_| self.stdin.flush())
+            .map_err(|e| format!("Renderer `{}` write error: {e}", self.cmd_str))?;
+
+        let mut line = String::new();
+        let n = self
+            .stdout
+            .read_line(&mut line)
+            .map_err(|e| format!("Renderer `{}` read error: {e}", self.cmd_str))?;
+        if n == 0 {
+            return Err(format!("Renderer `{}` exited unexpectedly", self.cmd_str));
+        }
+
+        let trimmed = line.trim();
+        let html = if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(format!("Renderer error for {target_url}: {err}"));
+            }
+            v.get("html")
+                .and_then(|h| h.as_str())
+                .unwrap_or("")
+                .to_string()
+        } else {
+            trimmed.to_string()
+        };
+
+        let route_path = normalize_route_path(target_url, base_url);
+        let mut hasher = Sha256::new();
+        hasher.update(html.as_bytes());
+        let content_hash = hex::encode(hasher.finalize());
+
+        Ok(PagePayload {
+            route_id: format!("route:{route_path}"),
+            url: target_url.to_string(),
+            path: route_path.clone(),
+            html,
+            content_hash,
+            source_type: SourceType::Browser,
+            status_code: Some(200),
+            redirect_chain: Vec::new(),
+            response_headers: BTreeMap::new(),
+            source_location: Some(SourceLocation {
+                kind: "route".to_string(),
+                file: None,
+                line: None,
+                route: Some(route_path),
+            }),
+        })
+    }
+}
+
+impl Drop for PersistentRenderer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One-shot convenience wrapper around `--render-cmd` (spawns a single invocation).
 pub fn render_with_external_cmd(
     render_cmd: &str,
     target_url: &str,
     base_url: &str,
     allow_localhost: bool,
 ) -> Result<PagePayload, String> {
-    assert_safe_url(target_url, allow_localhost)?;
-
-    let parts: Vec<&str> = render_cmd.split_whitespace().collect();
-    if parts.is_empty() {
-        return Err("Empty --render-cmd command".to_string());
-    }
-
-    let mut child = Command::new(parts[0])
-        .args(&parts[1..])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed spawning render command `{render_cmd}`: {e}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let payload = serde_json::json!({ "url": target_url }).to_string();
-        let _ = stdin.write_all(payload.as_bytes());
-    }
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Failed waiting for render command `{render_cmd}`: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "Render command `{render_cmd}` failed for {target_url}: {}",
-            stderr.trim()
-        ));
-    }
-
-    let html = String::from_utf8_lossy(&output.stdout).to_string();
-    let route_path = normalize_route_path(target_url, base_url);
-    let mut hasher = Sha256::new();
-    hasher.update(html.as_bytes());
-    let content_hash = hex::encode(hasher.finalize());
-
-    Ok(PagePayload {
-        route_id: format!("route:{route_path}"),
-        url: target_url.to_string(),
-        path: route_path.clone(),
-        html,
-        content_hash,
-        source_type: SourceType::Browser,
-        status_code: Some(200),
-        redirect_chain: Vec::new(),
-        response_headers: BTreeMap::new(),
-        source_location: Some(SourceLocation {
-            kind: "route".to_string(),
-            file: None,
-            line: None,
-            route: Some(route_path),
-        }),
-    })
+    let mut worker = PersistentRenderer::spawn(render_cmd)?;
+    worker.render_page(target_url, base_url, allow_localhost)
 }

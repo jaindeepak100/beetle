@@ -17,12 +17,15 @@ jobs:
           - os: macos-14
             target: aarch64-apple-darwin
             asset: beetle-darwin-arm64
-          - os: macos-13
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             asset: beetle-darwin-x64
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: beetle-linux-x64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: beetle-linux-arm64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             asset: beetle-win32-x64.exe
@@ -34,13 +37,33 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Stage release asset
+      - name: Stage release asset & SHA-256 checksum
         shell: bash
         run: |
+          mkdir -p dist-release
           EXT=""
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then EXT=".exe"; fi
-          cp "target/${{ matrix.target }}/release/beetle${EXT}" "${{ matrix.asset }}"
-      - name: Upload to GitHub Release
+          cp "target/${{ matrix.target }}/release/beetle${EXT}" "dist-release/${{ matrix.asset }}"
+          (cd dist-release && sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.asset }}
+          path: dist-release/*
+
+  publish-release:
+    needs: build-matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Combine checksums.sha256
+        run: |
+          cd artifacts
+          cat *.sha256 > checksums.sha256
+          rm -f *.sha256
+      - name: Upload binaries and checksums.sha256 to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.asset }}
+          files: artifacts/*

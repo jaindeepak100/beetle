@@ -1,17 +1,120 @@
 use crate::config::BeetleConfig;
-use crate::reporters::format_agent_manifest;
-use crate::run_beetle;
+use crate::reporters::format_agent_manifest_with_source_map;
+use crate::{derive_origin_from_url, run_beetle, run_beetle_with_live, LiveOptions, RunResult};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-/// Handle a single JSON-RPC 2.0 MCP request. Returns `None` for notifications (no `id`).
+/// Session-scoped in-memory cache so calling `beetle_gate` followed by `beetle_explain`
+/// and `beetle_graph` reuses the already-computed SiteGraph & findings instead of re-parsing.
+#[derive(Default)]
+pub struct McpSessionCache {
+    last_key: Option<String>,
+    last_cfg: Option<BeetleConfig>,
+    last_run: Option<RunResult>,
+}
+
+impl McpSessionCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn get_or_run(&mut self, args: &Value) -> Result<(&BeetleConfig, &RunResult), String> {
+        let dir = args.get("dir").and_then(|v| v.as_str());
+        let url_arg = args.get("url").and_then(|v| v.as_str());
+        let base_url = args.get("base_url").and_then(|v| v.as_str());
+        let config_path = args.get("config").and_then(|v| v.as_str());
+        let baseline = args.get("baseline").and_then(|v| v.as_str());
+        let crawl = args.get("crawl").and_then(|v| v.as_bool()).unwrap_or(false);
+        let max_depth = args
+            .get("max_depth")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(2);
+        let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
+
+        if dir.is_none() && url_arg.is_none() {
+            return Err("Provide either `dir` (static build directory) or `url` (live / localhost dev server URL).".to_string());
+        }
+
+        let cache_key = format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            dir.unwrap_or(""),
+            url_arg.unwrap_or(""),
+            base_url.unwrap_or(""),
+            config_path.unwrap_or(""),
+            baseline.unwrap_or(""),
+            crawl,
+            max_depth
+        );
+
+        let cache_hit = !refresh && self.last_key.as_deref() == Some(cache_key.as_str());
+        if !cache_hit {
+            let mut cfg = BeetleConfig::load(config_path.map(Path::new))?;
+            if let Some(d) = dir {
+                cfg.dir = Some(d.to_string());
+            }
+            if let Some(b) = base_url {
+                cfg.base_url = b.to_string();
+            }
+            if let Some(bl) = baseline {
+                cfg.baseline_path = Some(bl.to_string());
+            }
+
+            let run = if let Some(u_str) = url_arg {
+                let urls: Vec<String> = u_str
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if base_url.is_none() {
+                    if let Some(origin) = urls.first().and_then(|u| derive_origin_from_url(u)) {
+                        cfg.base_url = origin;
+                    }
+                }
+                let is_local = urls.iter().any(|u| {
+                    u.contains("://localhost")
+                        || u.contains("://127.0.0.1")
+                        || u.contains("://[::1]")
+                });
+                cfg.allow_localhost = args
+                    .get("allow_localhost")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(is_local);
+                run_beetle_with_live("live", &cfg, &urls, &LiveOptions { crawl, max_depth })?
+            } else {
+                run_beetle("fast", &cfg, &[])?
+            };
+
+            self.last_key = Some(cache_key);
+            self.last_cfg = Some(cfg);
+            self.last_run = Some(run);
+        }
+
+        Ok((
+            self.last_cfg.as_ref().unwrap(),
+            self.last_run.as_ref().unwrap(),
+        ))
+    }
+}
+
+/// Stateless convenience wrapper (used by single-shot tests).
 pub fn handle_mcp_request(req: &Value) -> Option<Value> {
-    let id = req.get("id").cloned();
+    let mut cache = McpSessionCache::new();
+    handle_mcp_request_with_cache(req, &mut cache)
+}
+
+/// Handle a single JSON-RPC 2.0 MCP request with session-level SiteGraph caching.
+pub fn handle_mcp_request_with_cache(req: &Value, cache: &mut McpSessionCache) -> Option<Value> {
+    let id_val = req.get("id")?.clone();
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
 
-    // Notifications (no id) require no response
-    let id_val = id?;
+    let read_only_annotations = json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
 
     match method {
         "initialize" => Some(json!({
@@ -40,42 +143,52 @@ pub fn handle_mcp_request(req: &Value) -> Option<Value> {
                 "tools": [
                     {
                         "name": "beetle_gate",
-                        "description": "Run Beetle's offline Website Integrity Gate against a static build directory and return a compact, template-clustered fix manifest.",
+                        "description": "Run Beetle's Website Integrity Gate against a static build directory (`dir`) or live/localhost dev server (`url`) and return a compact, source-mapped fix manifest.",
+                        "annotations": read_only_annotations,
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "dir": { "type": "string", "description": "Path to static build directory (e.g. ./dist or ./public)" },
-                                "base_url": { "type": "string", "description": "Optional canonical base URL (e.g. https://example.com)" },
+                                "url": { "type": "string", "description": "Live or local dev-server URL (e.g. http://localhost:3000)" },
+                                "crawl": { "type": "boolean", "description": "Follow same-origin internal links & sitemap in live mode" },
+                                "max_depth": { "type": "integer", "description": "Max BFS crawl depth in live mode (default 2)" },
+                                "allow_localhost": { "type": "boolean", "description": "Allow scanning localhost/127.0.0.1 dev servers" },
+                                "base_url": { "type": "string", "description": "Optional canonical base URL" },
                                 "config": { "type": "string", "description": "Optional path to beetle.toml" },
-                                "baseline": { "type": "string", "description": "Optional path to beetle-baseline.json" }
-                            },
-                            "required": ["dir"]
+                                "baseline": { "type": "string", "description": "Optional path to beetle-baseline.json" },
+                                "refresh": { "type": "boolean", "description": "Bypass session cache and force a fresh scan" }
+                            }
                         }
                     },
                     {
                         "name": "beetle_explain",
-                        "description": "Return full evidence, provenance, affected routes, and remediation for a specific finding ID, fingerprint, or rule_id.",
+                        "description": "Return full evidence, provenance, affected routes, and remediation for a finding ID, fingerprint, or rule_id (reuses cached SiteGraph when available).",
+                        "annotations": read_only_annotations,
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "dir": { "type": "string", "description": "Path to static build directory" },
+                                "url": { "type": "string", "description": "Live or local dev-server URL" },
                                 "finding_id": { "type": "string", "description": "Finding ID (fnd:...), fingerprint, or rule_id" },
-                                "config": { "type": "string", "description": "Optional path to beetle.toml" }
+                                "config": { "type": "string", "description": "Optional path to beetle.toml" },
+                                "refresh": { "type": "boolean", "description": "Force fresh scan instead of cached result" }
                             },
-                            "required": ["dir", "finding_id"]
+                            "required": ["finding_id"]
                         }
                     },
                     {
                         "name": "beetle_graph",
-                        "description": "Query Beetle's SiteGraph IR for summary counts or inspect all facts and observations for a specific entity_id (e.g. product:pro-widget).",
+                        "description": "Query Beetle's SiteGraph IR summary or inspect all facts and observations for one entity_id (reuses cached SiteGraph when available).",
+                        "annotations": read_only_annotations,
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "dir": { "type": "string", "description": "Path to static build directory" },
-                                "entity": { "type": "string", "description": "Optional entity_id to inspect" },
-                                "config": { "type": "string", "description": "Optional path to beetle.toml" }
-                            },
-                            "required": ["dir"]
+                                "url": { "type": "string", "description": "Live or local dev-server URL" },
+                                "entity": { "type": "string", "description": "Optional entity_id to inspect (e.g. product:pro-plan)" },
+                                "config": { "type": "string", "description": "Optional path to beetle.toml" },
+                                "refresh": { "type": "boolean", "description": "Force fresh scan instead of cached result" }
+                            }
                         }
                     }
                 ]
@@ -85,7 +198,7 @@ pub fn handle_mcp_request(req: &Value) -> Option<Value> {
             let params = req.get("params").cloned().unwrap_or(json!({}));
             let tool_name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let res = dispatch_tool(tool_name, &args);
+            let res = dispatch_tool(tool_name, &args, cache);
             match res {
                 Ok(text) => Some(json!({
                     "jsonrpc": "2.0",
@@ -115,35 +228,18 @@ pub fn handle_mcp_request(req: &Value) -> Option<Value> {
     }
 }
 
-fn load_cfg_from_args(args: &Value) -> Result<BeetleConfig, String> {
-    let cfg_path = args.get("config").and_then(|v| v.as_str()).map(Path::new);
-    let mut cfg = BeetleConfig::load(cfg_path)?;
-    if let Some(d) = args.get("dir").and_then(|v| v.as_str()) {
-        cfg.dir = Some(d.to_string());
-    }
-    if let Some(b) = args.get("base_url").and_then(|v| v.as_str()) {
-        cfg.base_url = b.to_string();
-    }
-    if let Some(bl) = args.get("baseline").and_then(|v| v.as_str()) {
-        cfg.baseline_path = Some(bl.to_string());
-    }
-    Ok(cfg)
-}
-
-fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
+fn dispatch_tool(name: &str, args: &Value, cache: &mut McpSessionCache) -> Result<String, String> {
     match name {
         "beetle_gate" => {
-            let cfg = load_cfg_from_args(args)?;
-            let run = run_beetle("fast", &cfg, &[])?;
-            Ok(format_agent_manifest(&run.report))
+            let (cfg, run) = cache.get_or_run(args)?;
+            Ok(format_agent_manifest_with_source_map(&run.report, &cfg.source_map))
         }
         "beetle_explain" => {
             let finding_id = args
                 .get("finding_id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "Missing required argument: finding_id".to_string())?;
-            let cfg = load_cfg_from_args(args)?;
-            let run = run_beetle("fast", &cfg, &[])?;
+            let (_cfg, run) = cache.get_or_run(args)?;
             if let Some(f) = run.report.findings.iter().find(|f| {
                 f.id == finding_id || f.fingerprint == finding_id || f.rule_id == finding_id
             }) {
@@ -155,8 +251,7 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
             }
         }
         "beetle_graph" => {
-            let cfg = load_cfg_from_args(args)?;
-            let run = run_beetle("fast", &cfg, &[])?;
+            let (_cfg, run) = cache.get_or_run(args)?;
             if let Some(eid) = args.get("entity").and_then(|v| v.as_str()) {
                 let ent = run.graph.entities.get(eid);
                 let facts = run.graph.get_facts_by_entity(eid);
@@ -181,11 +276,12 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
     }
 }
 
-/// Run the offline stdio JSON-RPC 2.0 MCP server loop until EOF.
+/// Run the offline stdio JSON-RPC 2.0 MCP server loop with session caching until EOF.
 pub fn run_mcp_stdio() -> Result<(), String> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
+    let mut cache = McpSessionCache::new();
 
     for line in stdin.lock().lines() {
         let raw = line.map_err(|e| format!("MCP stdin read error: {e}"))?;
@@ -206,7 +302,7 @@ pub fn run_mcp_stdio() -> Result<(), String> {
                 continue;
             }
         };
-        if let Some(resp) = handle_mcp_request(&req) {
+        if let Some(resp) = handle_mcp_request_with_cache(&req, &mut cache) {
             writeln!(out, "{resp}").map_err(|e| e.to_string())?;
             out.flush().map_err(|e| e.to_string())?;
         }
