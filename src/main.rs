@@ -1,10 +1,10 @@
-use beetle_qa::baseline::{load_baseline, save_baseline};
-use beetle_qa::config::BeetleConfig;
-use beetle_qa::mcp::run_mcp_stdio;
-use beetle_qa::reporters::{
+use beetle_site::baseline::{load_baseline, save_baseline};
+use beetle_site::config::BeetleConfig;
+use beetle_site::mcp::run_mcp_stdio;
+use beetle_site::reporters::{
     format_agent_manifest_with_source_map, format_json, format_junit, format_markdown, format_sarif,
 };
-use beetle_qa::{run_beetle, run_beetle_with_live, LiveOptions};
+use beetle_site::{run_beetle, run_beetle_with_live, LiveOptions};
 use clap::{Parser, Subcommand};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -177,7 +177,7 @@ fn load_and_override(
 }
 
 fn emit_report(
-    report: &beetle_qa::baseline::GateReport,
+    report: &beetle_site::baseline::GateReport,
     cfg: &BeetleConfig,
     json: bool,
     sarif: bool,
@@ -252,7 +252,7 @@ fail_on_regression = true
                 .collect();
             let effective_base = base_url.or_else(|| {
                 urls.first()
-                    .and_then(|u| beetle_qa::derive_origin_from_url(u))
+                    .and_then(|u| beetle_site::derive_origin_from_url(u))
             });
             let mut cfg = load_and_override(config, None, effective_base, None, max_pages);
             cfg.allow_localhost = allow_localhost;
@@ -296,7 +296,7 @@ fail_on_regression = true
                 .unwrap_or_default();
             let effective_base = base_url.or_else(|| {
                 urls.first()
-                    .and_then(|u| beetle_qa::derive_origin_from_url(u))
+                    .and_then(|u| beetle_site::derive_origin_from_url(u))
             });
             let mut cfg = load_and_override(config, dir, effective_base, None, max_routes);
             cfg.allow_localhost = allow_localhost;

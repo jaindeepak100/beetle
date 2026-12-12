@@ -1,0 +1,57 @@
+name: "Beetle — Website Integrity Gate"
+description: "Pre-deploy SiteGraph contradiction detector, broken-link & JSON-LD checker, and zero-dep CDP visual auditor in a single Rust binary."
+author: "Deepak Jain"
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  dir:
+    description: "Static build directory to scan (e.g. ./dist, ./public)"
+    required: true
+  base-url:
+    description: "Canonical base URL for the site"
+    required: false
+    default: "https://example.com"
+  version:
+    description: "Beetle release tag to download (e.g. v0.3.0)"
+    required: false
+    default: "v0.3.0"
+  sarif-output:
+    description: "Optional path to write SARIF 2.1.0 report"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Download & verify Beetle prebuilt binary
+      shell: bash
+      run: |
+        set -euo pipefail
+        ARCH=$(uname -m)
+        OS=$(uname -s)
+        if [[ "$OS" == "Linux" && "$ARCH" == "x86_64" ]]; then ASSET="beetle-linux-x64"
+        elif [[ "$OS" == "Linux" && "$ARCH" == "aarch64" ]]; then ASSET="beetle-linux-arm64"
+        elif [[ "$OS" == "Darwin" && "$ARCH" == "arm64" ]]; then ASSET="beetle-darwin-arm64"
+        elif [[ "$OS" == "Darwin" && "$ARCH" == "x86_64" ]]; then ASSET="beetle-darwin-x64"
+        else echo "Unsupported runner $OS/$ARCH"; exit 1; fi
+        BASE="https://github.com/jaindeepak100/beetle/releases/download/${{ inputs.version }}"
+        curl -fsSL "$BASE/$ASSET" -o /tmp/beetle
+        curl -fsSL "$BASE/checksums.sha256" -o /tmp/checksums.sha256
+        EXPECTED=$(grep " $ASSET\$" /tmp/checksums.sha256 | awk '{print $1}')
+        ACTUAL=$(sha256sum /tmp/beetle | awk '{print $1}')
+        if [[ "$EXPECTED" != "$ACTUAL" ]]; then
+          echo "SHA-256 mismatch! expected=$EXPECTED actual=$ACTUAL"
+          exit 1
+        fi
+        chmod +x /tmp/beetle
+
+    - name: Run Beetle Gate
+      shell: bash
+      run: |
+        if [[ -n "${{ inputs.sarif-output }}" ]]; then
+          /tmp/beetle gate "${{ inputs.dir }}" --base-url "${{ inputs.base-url }}" --sarif > "${{ inputs.sarif-output }}"
+        else
+          /tmp/beetle gate "${{ inputs.dir }}" --base-url "${{ inputs.base-url }}"
+        fi

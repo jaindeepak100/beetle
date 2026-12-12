@@ -1,13 +1,21 @@
 [package]
-name = "beetle-qa"
+name = "beetle-site"
 version = "0.3.0"
 edition = "2021"
 authors = ["Deepak Jain"]
 license = "MIT"
-description = "Open-source Website Integrity Engine in Rust: SiteGraph IR, Fact Comparability, Template-Clustered Root-Cause Reporting, GSC Rich Results, and zero-flake CI gates."
+readme = "README.md"
+description = "Open-source Website Integrity Engine & Static Site QA CLI in Rust: SiteGraph cross-route contradiction detection, native zero-dep CDP visual auditing, GSC Rich Results, SARIF/JUnit CI gates, and offline MCP server."
+homepage = "https://github.com/jaindeepak100/beetle"
+documentation = "https://github.com/jaindeepak100/beetle/tree/main/docs"
 repository = "https://github.com/jaindeepak100/beetle"
-keywords = ["website-integrity", "qa", "seo", "site-graph", "sarif"]
+keywords = ["website-qa", "broken-link-checker", "seo", "site-graph", "mcp"]
 categories = ["command-line-utilities", "web-programming", "development-tools"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/beetle-{ target-family }-{ target-arch }{ binary-ext }"
+bin-dir = "beetle{ binary-ext }"
+pkg-fmt = "bin"
 
 [[bin]]
 name = "beetle"

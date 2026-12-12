@@ -1,18 +1,18 @@
-use beetle_qa::baseline::{apply_baseline_diff, load_baseline, save_baseline};
-use beetle_qa::comparability::{compare_facts, compare_facts_with_config, ComparabilityOutcome};
-use beetle_qa::config::{BeetleConfig, DeclarativeFactRule, JsonFeedRule};
-use beetle_qa::derive_origin_from_url;
-use beetle_qa::ingest::{
+use beetle_site::baseline::{apply_baseline_diff, load_baseline, save_baseline};
+use beetle_site::comparability::{compare_facts, compare_facts_with_config, ComparabilityOutcome};
+use beetle_site::config::{BeetleConfig, DeclarativeFactRule, JsonFeedRule};
+use beetle_site::derive_origin_from_url;
+use beetle_site::ingest::{
     assert_safe_url, render_with_external_cmd, resolve_and_validate_url, split_command_args,
     RobotsRules,
 };
-use beetle_qa::ir::{FactNode, FindingStatus, GraphContribution, ObservationNode, SiteGraph, SourceType};
-use beetle_qa::mcp::{handle_mcp_request, handle_mcp_request_with_cache, McpSessionCache};
-use beetle_qa::reporters::{
+use beetle_site::ir::{FactNode, FindingStatus, GraphContribution, ObservationNode, SiteGraph, SourceType};
+use beetle_site::mcp::{handle_mcp_request, handle_mcp_request_with_cache, McpSessionCache};
+use beetle_site::reporters::{
     format_agent_manifest, format_agent_manifest_with_source_map, format_junit, format_markdown,
     format_sarif,
 };
-use beetle_qa::run_beetle;
+use beetle_site::run_beetle;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use tempfile::tempdir;

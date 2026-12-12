@@ -1,10 +1,30 @@
 {
-  "name": "beetle-qa",
+  "name": "beetle-site",
   "version": "0.3.0",
-  "description": "Open-source Website Integrity Engine (native Rust binary wrapper): SiteGraph IR, Fact Comparability, Template-Clustered Root-Cause Reporting, and CI gates.",
+  "description": "Open-source Website Integrity Engine & Static Site QA CLI (native Rust binary): SiteGraph cross-route contradiction detection, native CDP visual auditing, broken link checker, JSON-LD/GSC checks, SARIF/JUnit CI gates & offline MCP server.",
   "author": "Deepak Jain",
   "license": "MIT",
   "type": "module",
+  "homepage": "https://github.com/jaindeepak100/beetle#readme",
+  "bugs": {
+    "url": "https://github.com/jaindeepak100/beetle/issues"
+  },
+  "keywords": [
+    "website-qa",
+    "broken-link-checker",
+    "static-site-qa",
+    "seo-cli",
+    "json-ld",
+    "sarif",
+    "mcp",
+    "cls",
+    "responsive-testing",
+    "rust-cli"
+  ],
+  "files": [
+    "bin/",
+    "README.md"
+  ],
   "bin": {
     "beetle": "./bin/beetle.js"
   },

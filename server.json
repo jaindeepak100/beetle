@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.jaindeepak100/beetle",
+  "description": "Offline Website Integrity Engine & Static Site QA MCP server (SiteGraph contradictions, broken links, JSON-LD/GSC Rich Results, template-clustered fixes).",
+  "repository": {
+    "url": "https://github.com/jaindeepak100/beetle",
+    "source": "github"
+  },
+  "version": "0.3.0",
+  "packages": [
+    {
+      "registry_type": "npm",
+      "identifier": "beetle-site",
+      "version": "0.3.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "package_arguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

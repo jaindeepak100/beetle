@@ -17,13 +17,12 @@ jobs:
       - name: Build your site
         run: npm ci && npm run build
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Beetle CLI
-        run: cargo install --git https://github.com/jaindeepak100/beetle --locked
-
-      - name: Run Beetle Integrity Gate (SARIF)
-        run: beetle gate ./dist --sarif > beetle.sarif
+      - name: Run Beetle Integrity Gate (SARIF, ~2s prebuilt binary)
+        uses: jaindeepak100/beetle@v0.3.0
+        with:
+          dir: ./dist
+          base-url: https://example.com
+          sarif-output: beetle.sarif
 
       - name: Upload SARIF to GitHub Code Scanning
         if: always()
