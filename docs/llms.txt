@@ -1,0 +1,16 @@
+# Beetle — Open-Source Website Integrity Engine & Static Site QA CLI (Rust)
+
+> Find what developers didn't know they needed to test.
+
+Beetle is an MIT-licensed, 5.9 MB single-binary Rust CLI that models an entire website as a SiteGraph to detect cross-route factual contradictions, broken links/anchors, JSON-LD & Google Rich Result errors, thin-content shells, dead buttons, CLS layout shifts, and multi-viewport responsive overflows — with zero Node.js, zero Playwright, and a built-in offline MCP server (`beetle mcp`).
+
+## Primary Links
+- Repository: https://github.com/jaindeepak100/beetle
+- Releases: https://github.com/jaindeepak100/beetle/releases
+- Docs Home: https://jaindeepak100.github.io/beetle/
+
+## Architecture Docs
+- Architecture: https://github.com/jaindeepak100/beetle/blob/main/docs/architecture.md
+- SiteGraph IR: https://github.com/jaindeepak100/beetle/blob/main/docs/sitegraph-ir.md
+- Fact Comparability: https://github.com/jaindeepak100/beetle/blob/main/docs/comparability.md
+- Agent & MCP Integration: https://github.com/jaindeepak100/beetle/blob/main/docs/agent-integration.md
