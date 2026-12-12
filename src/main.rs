@@ -54,6 +54,8 @@ enum Commands {
         #[arg(long)]
         max_pages: Option<usize>,
         #[arg(long)]
+        render_cmd: Option<String>,
+        #[arg(long)]
         librecrawl_json: Option<String>,
         #[arg(long)]
         json: bool,
@@ -193,6 +195,7 @@ fail_on_regression = true
             crawl,
             max_depth,
             max_pages,
+            render_cmd,
             librecrawl_json,
             json,
             sarif,
@@ -200,6 +203,9 @@ fail_on_regression = true
         } => {
             let mut cfg = load_and_override(config, None, base_url, None, max_pages);
             cfg.allow_localhost = allow_localhost;
+            if let Some(rc) = render_cmd {
+                cfg.render_cmd = Some(rc);
+            }
             if let Some(lc) = librecrawl_json {
                 cfg.librecrawl_json_path = Some(lc);
             }

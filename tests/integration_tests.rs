@@ -1,7 +1,7 @@
 use beetle_qa::baseline::{apply_baseline_diff, load_baseline, save_baseline};
 use beetle_qa::comparability::{compare_facts, compare_facts_with_config, ComparabilityOutcome};
 use beetle_qa::config::{BeetleConfig, DeclarativeFactRule};
-use beetle_qa::ingest::assert_safe_url;
+use beetle_qa::ingest::{assert_safe_url, render_with_external_cmd, resolve_and_validate_url};
 use beetle_qa::ir::{FactNode, FindingStatus, GraphContribution, ObservationNode, SiteGraph, SourceType};
 use beetle_qa::mcp::handle_mcp_request;
 use beetle_qa::reporters::{format_agent_manifest, format_markdown, format_sarif};
@@ -454,4 +454,33 @@ fn tier2_mcp_stdio_protocol_tools_list_and_call() {
     let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(parsed["entities"], 1);
     assert_eq!(parsed["facts"], 1);
+}
+
+
+#[test]
+fn tier1_dns_pinning_and_external_csr_render_cmd() {
+    // DNS-pinned SSRF guard returns a validated SocketAddr for localhost when allowed
+    let (_u, pinned) = resolve_and_validate_url("http://localhost:8787/", true).unwrap();
+    assert!(pinned.is_some(), "Expected pinned SocketAddr for localhost");
+    assert!(resolve_and_validate_url("http://169.254.169.254/latest/meta-data/", false).is_err());
+
+    // --render-cmd enforces SSRF guard before spawning external renderer
+    assert!(
+        render_with_external_cmd("cat", "http://169.254.169.254/latest/meta-data/", "https://example.com", false)
+            .is_err()
+    );
+
+    // --render-cmd executes external renderer, returns SourceType::Browser payload
+    let tmp = tempdir().unwrap();
+    let script = tmp.path().join("mock-render.sh");
+    fs::write(
+        &script,
+        "#!/bin/sh\necho '<!doctype html><html><head><title>Hydrated SPA</title></head><body><main><h1>Hydrated SPA</h1></main></body></html>'\n",
+    )
+    .unwrap();
+    let cmd = format!("/bin/sh {}", script.display());
+    let payload = render_with_external_cmd(&cmd, "http://127.0.0.1:8787/app", "http://127.0.0.1:8787", true).unwrap();
+    assert_eq!(payload.source_type, SourceType::Browser);
+    assert!(payload.html.contains("<h1>Hydrated SPA</h1>"));
+    assert_eq!(payload.path, "/app");
 }

@@ -4,8 +4,10 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::io::Write;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use walkdir::WalkDir;
 
@@ -54,7 +56,13 @@ pub fn is_blocked_ip(ip: IpAddr, allow_localhost: bool) -> bool {
     }
 }
 
-pub fn assert_safe_url(raw_url: &str, allow_localhost: bool) -> Result<url::Url, String> {
+/// Resolve DNS, enforce SSRF IP blocklist on EVERY returned address, and return
+/// the validated `(Url, Option<(hostname, SocketAddr)>)` so `reqwest` can pin
+/// the exact validated IP and prevent TOCTOU DNS-rebinding attacks.
+pub fn resolve_and_validate_url(
+    raw_url: &str,
+    allow_localhost: bool,
+) -> Result<(url::Url, Option<(String, SocketAddr)>), String> {
     let parsed = url::Url::parse(raw_url).map_err(|e| format!("Invalid URL {raw_url}: {e}"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err(format!("Blocked URL protocol: {}", parsed.scheme()));
@@ -71,24 +79,27 @@ pub fn assert_safe_url(raw_url: &str, allow_localhost: bool) -> Result<url::Url,
         return Err(format!("Blocked host (SSRF guard): {host}"));
     }
 
+    let port = parsed.port_or_known_default().unwrap_or(80);
     if let Ok(ip) = host.parse::<IpAddr>() {
         if is_blocked_ip(ip, allow_localhost) {
             return Err(format!("Blocked private/reserved IP (SSRF guard): {ip}"));
         }
-        return Ok(parsed);
+        return Ok((parsed, None));
     }
 
     if allow_localhost && host == "localhost" {
-        return Ok(parsed);
+        let pinned = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port);
+        return Ok((parsed, Some((host.to_string(), pinned))));
     }
 
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    let addrs = (host, port)
+    let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
-        .map_err(|e| format!("DNS lookup failed for {host}: {e}"))?;
-    let mut found = false;
-    for addr in addrs {
-        found = true;
+        .map_err(|e| format!("DNS lookup failed for {host}: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("DNS returned no addresses for {host}"));
+    }
+    for addr in &addrs {
         if is_blocked_ip(addr.ip(), allow_localhost) {
             return Err(format!(
                 "Blocked resolved IP {} for host {host} (SSRF guard)",
@@ -96,10 +107,26 @@ pub fn assert_safe_url(raw_url: &str, allow_localhost: bool) -> Result<url::Url,
             ));
         }
     }
-    if !found {
-        return Err(format!("DNS returned no addresses for {host}"));
+    Ok((parsed, Some((host.to_string(), addrs[0]))))
+}
+
+pub fn assert_safe_url(raw_url: &str, allow_localhost: bool) -> Result<url::Url, String> {
+    resolve_and_validate_url(raw_url, allow_localhost).map(|(u, _)| u)
+}
+
+fn build_pinned_client(
+    pinned: Option<&(String, SocketAddr)>,
+) -> Result<reqwest::blocking::Client, String> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .user_agent("BeetleBot/0.2 (+https://github.com/jaindeepak100/beetle)");
+    if let Some((host, addr)) = pinned {
+        builder = builder.resolve(host, *addr);
     }
-    Ok(parsed)
+    builder
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))
 }
 
 pub fn discover_static_html(root_dir: &Path, max_pages: usize) -> (Vec<PathBuf>, BTreeSet<String>) {
@@ -200,23 +227,19 @@ pub fn read_static_page(root: &Path, file: &Path, base_url: &str) -> Option<Page
     })
 }
 
+/// SSRF-hardened, DNS-pinned live HTTP page fetcher.
+/// Re-validates and pins the resolved IP on every redirect hop to prevent TOCTOU DNS rebinding.
 pub fn fetch_safe_live_page(
     target_url: &str,
     base_url: &str,
     allow_localhost: bool,
 ) -> Result<PagePayload, String> {
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .user_agent("BeetleBot/0.2 (+https://github.com/jaindeepak100/beetle)")
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-
     let mut current = target_url.to_string();
     let mut redirect_chain = Vec::new();
 
     for hop in 0..=5 {
-        assert_safe_url(&current, allow_localhost)?;
+        let (_parsed, pinned) = resolve_and_validate_url(&current, allow_localhost)?;
+        let client = build_pinned_client(pinned.as_ref())?;
         let resp = client
             .get(&current)
             .send()
@@ -262,4 +285,134 @@ pub fn fetch_safe_live_page(
     }
 
     Err(format!("Failed to fetch {target_url}"))
+}
+
+/// Discover URLs from a remote `{origin}/sitemap.xml` (supporting `<urlset>` and 1-level `<sitemapindex>`)
+/// using DNS-pinned SSRF-guarded requests.
+pub fn fetch_remote_sitemap_urls(
+    seed_url: &str,
+    allow_localhost: bool,
+    max_urls: usize,
+) -> BTreeSet<String> {
+    let mut urls = BTreeSet::new();
+    let Ok(parsed) = url::Url::parse(seed_url) else {
+        return urls;
+    };
+    let Ok(sitemap_url) = parsed.join("/sitemap.xml") else {
+        return urls;
+    };
+
+    let fetch_xml = |target: &str| -> Option<String> {
+        let (_u, pinned) = resolve_and_validate_url(target, allow_localhost).ok()?;
+        let client = build_pinned_client(pinned.as_ref()).ok()?;
+        let resp = client.get(target).send().ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.text().ok()
+    };
+
+    let Some(root_xml) = fetch_xml(sitemap_url.as_str()) else {
+        return urls;
+    };
+
+    if root_xml.contains("<sitemapindex") {
+        let child_sitemaps: Vec<String> = LOC_RE
+            .captures_iter(&root_xml)
+            .filter_map(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
+            .take(15)
+            .collect();
+        for child in child_sitemaps {
+            if urls.len() >= max_urls {
+                break;
+            }
+            if let Some(child_xml) = fetch_xml(&child) {
+                for cap in LOC_RE.captures_iter(&child_xml) {
+                    if urls.len() >= max_urls {
+                        break;
+                    }
+                    if let Some(m) = cap.get(1) {
+                        urls.insert(m.as_str().trim().to_string());
+                    }
+                }
+            }
+        }
+    } else {
+        for cap in LOC_RE.captures_iter(&root_xml) {
+            if urls.len() >= max_urls {
+                break;
+            }
+            if let Some(m) = cap.get(1) {
+                urls.insert(m.as_str().trim().to_string());
+            }
+        }
+    }
+
+    urls
+}
+
+/// Opt-in external JS/SPA render hook (`--render-cmd`).
+/// Validates the target URL with Beetle's SSRF guard first, then invokes the user-provided
+/// command (e.g. `node ./render-spa.mjs`) piping `{"url":"..."}` on stdin and reading
+/// the post-hydration HTML from stdout.
+pub fn render_with_external_cmd(
+    render_cmd: &str,
+    target_url: &str,
+    base_url: &str,
+    allow_localhost: bool,
+) -> Result<PagePayload, String> {
+    assert_safe_url(target_url, allow_localhost)?;
+
+    let parts: Vec<&str> = render_cmd.split_whitespace().collect();
+    if parts.is_empty() {
+        return Err("Empty --render-cmd command".to_string());
+    }
+
+    let mut child = Command::new(parts[0])
+        .args(&parts[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed spawning render command `{render_cmd}`: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let payload = serde_json::json!({ "url": target_url }).to_string();
+        let _ = stdin.write_all(payload.as_bytes());
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for render command `{render_cmd}`: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "Render command `{render_cmd}` failed for {target_url}: {}",
+            stderr.trim()
+        ));
+    }
+
+    let html = String::from_utf8_lossy(&output.stdout).to_string();
+    let route_path = normalize_route_path(target_url, base_url);
+    let mut hasher = Sha256::new();
+    hasher.update(html.as_bytes());
+    let content_hash = hex::encode(hasher.finalize());
+
+    Ok(PagePayload {
+        route_id: format!("route:{route_path}"),
+        url: target_url.to_string(),
+        path: route_path.clone(),
+        html,
+        content_hash,
+        source_type: SourceType::Browser,
+        status_code: Some(200),
+        redirect_chain: Vec::new(),
+        source_location: Some(SourceLocation {
+            kind: "route".to_string(),
+            file: None,
+            line: None,
+            route: Some(route_path),
+        }),
+    })
 }

@@ -15,7 +15,10 @@ use baseline::{
 use chrono::Utc;
 use config::BeetleConfig;
 use extract::{compile_declarative_rules, extract_page_compiled};
-use ingest::{discover_static_html, fetch_safe_live_page, read_static_page};
+use ingest::{
+    discover_static_html, fetch_remote_sitemap_urls, fetch_safe_live_page, read_static_page,
+    render_with_external_cmd,
+};
 use ir::{Finding, GraphContribution, SiteGraph, IR_VERSION};
 use plugins::{ingest_librecrawl_json, run_external_plugin};
 use rayon::prelude::*;
@@ -60,6 +63,18 @@ pub fn run_beetle_with_live(
         let mut visited: BTreeSet<String> = BTreeSet::new();
         let base_origin = url::Url::parse(&config.base_url).ok().map(|u| u.origin());
 
+        // When --crawl is enabled, also discover URLs from remote /sitemap.xml
+        if live_opts.crawl {
+            if let Some(first_url) = live_urls.first() {
+                let remote_sm =
+                    fetch_remote_sitemap_urls(first_url, config.allow_localhost, config.max_pages);
+                for sm_u in &remote_sm {
+                    queue.push_back((sm_u.clone(), 1));
+                }
+                sitemap_urls = remote_sm;
+            }
+        }
+
         while let Some((u, depth)) = queue.pop_front() {
             if visited.len() >= config.max_pages {
                 break;
@@ -67,7 +82,12 @@ pub fn run_beetle_with_live(
             if !visited.insert(u.clone()) {
                 continue;
             }
-            match fetch_safe_live_page(&u, &config.base_url, config.allow_localhost) {
+            let fetched = if let Some(rcmd) = &config.render_cmd {
+                render_with_external_cmd(rcmd, &u, &config.base_url, config.allow_localhost)
+            } else {
+                fetch_safe_live_page(&u, &config.base_url, config.allow_localhost)
+            };
+            match fetched {
                 Ok(page) => {
                     let c = extract_page_compiled(&page, config, &compiled_rules);
                     if live_opts.crawl && depth < live_opts.max_depth {

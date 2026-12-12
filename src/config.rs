@@ -78,6 +78,8 @@ pub struct BeetleConfig {
     pub plugins: Vec<String>,
     pub librecrawl_json_path: Option<String>,
     #[serde(default)]
+    pub render_cmd: Option<String>,
+    #[serde(default)]
     pub gate: GatePolicy,
 }
 
@@ -109,6 +111,7 @@ impl Default for BeetleConfig {
             declarative_facts: Vec::new(),
             plugins: Vec::new(),
             librecrawl_json_path: None,
+            render_cmd: None,
             gate: GatePolicy::default(),
         }
     }
