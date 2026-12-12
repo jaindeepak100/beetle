@@ -3,6 +3,14 @@
 All notable changes to Beetle will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-12
+
+### Changed
+- Rebuilt core engine in **Rust** (`5.5 MB` single native binary, zero `node_modules`, ~15× faster: ~223ms on 1,200 routes via `rayon` parallel streaming).
+- Replaced `linkinator` and `html-validate` npm adapters with native Rust offline broken-link and duplicate-ID checkers.
+- Added **Template-Clustered Root-Cause Reporting** and compact token-efficient `--agent` fix manifest output.
+- Replaced JS-only config plugins with declarative `beetle.toml` + universal stdin/stdout JSON plugin protocol (Node, Python, Go, Bash) + thin `npm/` `npx beetle-qa` shim.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

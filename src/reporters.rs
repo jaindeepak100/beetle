@@ -1,0 +1,312 @@
+use crate::baseline::GateReport;
+use crate::ir::{Finding, FindingStatus, Severity};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn rule_meta(rule_id: &str) -> (&'static str, &'static str) {
+    match rule_id {
+        "cross_route_fact_contradiction" => (
+            "Data & Factual Consistency",
+            "Visitors and AI answer engines see conflicting numbers or facts for the same entity on different pages, directly eroding trust and authority.",
+        ),
+        "cricrizz_intra_page_gap_mismatch" => (
+            "Data & Factual Consistency",
+            "Badges/summaries contradict the numbers right below them on the same page, making the product look broken or unverified.",
+        ),
+        "missing_entity_reference" => (
+            "Data & Factual Consistency",
+            "Pages reference entities missing from your SiteGraph, creating dead-end user journeys.",
+        ),
+        "sibling_fallback_stat_leak" => (
+            "Data & Factual Consistency",
+            "A hardcoded fallback number is leaking across multiple cards/pages, destroying analytical credibility across the template.",
+        ),
+        "gsc_rich_result_critical" => (
+            "Google Rich Results & Structured Data",
+            "Google Search Console will reject this page's Rich Result and send critical error alerts, costing you rich snippets and CTR.",
+        ),
+        "gsc_rich_result_warning" => (
+            "Google Rich Results & Structured Data",
+            "Google Search Console flags yellow enhancement warnings, limiting how prominently your page appears in search results.",
+        ),
+        "invalid_json_ld" => (
+            "Google Rich Results & Structured Data",
+            "Search engines cannot parse your structured data at all, disqualifying the page from Rich Results.",
+        ),
+        "schema_missing_entity_id" => (
+            "Google Rich Results & Structured Data",
+            "Without a stable @id URI, Google's Knowledge Graph treats repeated Organization/WebSite declarations on different pages as separate entities, weakening brand authority.",
+        ),
+        "broken_internal_link" | "http_error_status" => (
+            "Broken Links & Live Crawl Health",
+            "Broken internal links and 4xx/5xx pages frustrate visitors, leak internal PageRank, and waste search crawl budget.",
+        ),
+        "html_duplicate_id" => (
+            "HTML & Markup Quality",
+            "Duplicate HTML id attributes break DOM queries, fragment anchor navigation, and screen-reader label bindings.",
+        ),
+        "redirect_canonical_loop" | "duplicate_h1" | "duplicate_title" | "missing_title" | "missing_h1" | "noindex_in_sitemap" => (
+            "SEO Structure & Metadata",
+            "Conflicting canonicals, duplicate titles/H1s, or noindex sitemap URLs cause keyword cannibalization and waste Googlebot crawl budget.",
+        ),
+        "homepage_soft_404" | "unstyled_shared_chrome" | "missing_shared_footer" | "nav_set_divergence" | "template_artifact_leak" | "ssr_empty_state_leak" | "color_token_sprawl" => (
+            "Template, Layout & Visual Integrity",
+            "Broken templates, unstyled nav bars, soft-404 fallbacks, or ghost-town empty states immediately destroy first-time visitor trust.",
+        ),
+        "missing_main_landmark" | "skipped_heading_levels" | "unlabeled_form_control" | "label_content_name_mismatch" => (
+            "Accessibility & Semantic Structure",
+            "Missing landmarks, unlabeled controls, or WCAG 2.5.3 label mismatches block keyboard, voice, and screen-reader users.",
+        ),
+        "broken_english_ordinal" | "currency_sign_typo" | "grammar_plural_bug" => (
+            "Copy & Formatting Polish",
+            "Glitches like '82th', '₹-2.95', or '1 wickets' make automated data pages look unpolished.",
+        ),
+        _ => (
+            "General Site Integrity",
+            "Degrades overall website reliability, crawlability, or user experience.",
+        ),
+    }
+}
+
+/// Template-Clustered Root-Cause Markdown Report:
+/// Groups failures by Category -> (RuleId, TemplateId) so 1,000 identical template errors
+/// become 1 crisp root-cause bullet with What is wrong, What it can hurt, and How to fix.
+pub fn format_markdown(report: &GateReport) -> String {
+    let status = if report.passed { "PASS" } else { "FAIL" };
+    let mut lines = vec![
+        format!("# Beetle Website Integrity Report — {} [{status}]", report.base_url),
+        String::new(),
+        format!(
+            "**Scan Summary:** Mode `{}` ({}ms) · **{}** routes · **{}** templates · **{}** entities · **{}** facts · **{}** observations",
+            report.mode,
+            report.duration_ms,
+            report.routes_scanned,
+            report.templates_detected,
+            report.entities_indexed,
+            report.facts_indexed,
+            report.observations_indexed
+        ),
+        format!(
+            "**Severity Breakdown:** P0 (Blocker)={} · P1 (High)={} · P2 (Medium)={} · P3 (Low)={} _(new={}, persisting={}, changed={})_",
+            report.counts_by_severity.get(&Severity::P0).unwrap_or(&0),
+            report.counts_by_severity.get(&Severity::P1).unwrap_or(&0),
+            report.counts_by_severity.get(&Severity::P2).unwrap_or(&0),
+            report.counts_by_severity.get(&Severity::P3).unwrap_or(&0),
+            report.counts_by_status.get(&FindingStatus::New).unwrap_or(&0),
+            report.counts_by_status.get(&FindingStatus::Persisting).unwrap_or(&0),
+            report.counts_by_status.get(&FindingStatus::Changed).unwrap_or(&0),
+        ),
+    ];
+
+    if !report.failure_reasons.is_empty() {
+        lines.push(String::new());
+        lines.push("## Why the Gate Failed".to_string());
+        for r in &report.failure_reasons {
+            lines.push(format!("- **Blocked:** {r}"));
+        }
+    }
+
+    let actionable: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.status != FindingStatus::Suppressed && f.status != FindingStatus::Resolved)
+        .collect();
+
+    if actionable.is_empty() {
+        lines.push(String::new());
+        lines.push("## Issues Found".to_string());
+        lines.push("No active integrity issues found — your site is clean across every checked layer.".to_string());
+        return format!("{}\n", lines.join("\n"));
+    }
+
+    // Group by Category -> (rule_id, template_cluster)
+    let mut by_cat: BTreeMap<&str, BTreeMap<(String, String), Vec<&Finding>>> = BTreeMap::new();
+    for f in &actionable {
+        let (cat, _) = rule_meta(&f.rule_id);
+        let tmpl = f
+            .template_ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "sitewide".to_string());
+        by_cat
+            .entry(cat)
+            .or_default()
+            .entry((f.rule_id.clone(), tmpl))
+            .or_default()
+            .push(f);
+    }
+
+    lines.push(String::new());
+    lines.push(format!(
+        "## Template-Clustered Root Causes ({} cluster(s) across {} finding(s))",
+        by_cat.values().map(|m| m.len()).sum::<usize>(),
+        actionable.len()
+    ));
+
+    for (cat, clusters) in by_cat {
+        let total: usize = clusters.values().map(|v| v.len()).sum();
+        lines.push(String::new());
+        lines.push(format!("### {cat} ({total})"));
+        for ((rule_id, tmpl), items) in clusters {
+            let first = items[0];
+            let (_, impact) = rule_meta(&rule_id);
+            let all_routes: Vec<String> = items
+                .iter()
+                .flat_map(|i| i.affected_routes.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let preview = all_routes.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+            let more = if all_routes.len() > 4 {
+                format!(" (+{} more)", all_routes.len() - 4)
+            } else {
+                String::new()
+            };
+
+            lines.push(format!(
+                "- **[{:?}] `{rule_id}`** on `{tmpl}` — **{} node(s) affected** _({})_",
+                first.severity,
+                items.len(),
+                first.source
+            ));
+            lines.push(format!("  - **What is wrong:** {}", first.title));
+            lines.push(format!("  - **What it can hurt:** {impact}"));
+            lines.push(format!("  - **Sample routes:** {preview}{more}"));
+            if let Some(rem) = &first.remediation {
+                lines.push(format!("  - **How to fix:** {rem}"));
+            }
+        }
+    }
+
+    format!("{}\n", lines.join("\n"))
+}
+
+pub fn format_json(report: &GateReport) -> String {
+    serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".to_string()) + "\n"
+}
+
+#[derive(Serialize)]
+struct AgentCluster {
+    rule_id: String,
+    severity: Severity,
+    template: String,
+    affected_count: usize,
+    sample_routes: Vec<String>,
+    example_title: String,
+    remediation: Option<String>,
+}
+
+/// Compact, token-efficient JSON fix manifest specifically designed for AI coding agents.
+pub fn format_agent_manifest(report: &GateReport) -> String {
+    let mut clusters: BTreeMap<(String, String), Vec<&Finding>> = BTreeMap::new();
+    for f in &report.findings {
+        if f.status == FindingStatus::Suppressed || f.status == FindingStatus::Resolved {
+            continue;
+        }
+        let tmpl = f
+            .template_ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "sitewide".to_string());
+        clusters.entry((f.rule_id.clone(), tmpl)).or_default().push(f);
+    }
+
+    let root_causes: Vec<AgentCluster> = clusters
+        .into_iter()
+        .map(|((rule_id, template), items)| {
+            let first = items[0];
+            let sample_routes: Vec<String> = items
+                .iter()
+                .flat_map(|i| i.affected_routes.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .take(5)
+                .collect();
+            AgentCluster {
+                rule_id,
+                severity: first.severity,
+                template,
+                affected_count: items.len(),
+                sample_routes,
+                example_title: first.title.clone(),
+                remediation: first.remediation.clone(),
+            }
+        })
+        .collect();
+
+    let payload = serde_json::json!({
+        "tool": "beetle",
+        "passed": report.passed,
+        "duration_ms": report.duration_ms,
+        "routes_scanned": report.routes_scanned,
+        "failure_reasons": report.failure_reasons,
+        "root_cause_clusters": root_causes,
+    });
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()) + "\n"
+}
+
+pub fn format_sarif(report: &GateReport) -> String {
+    let mut rules_map = BTreeMap::new();
+    let mut results = Vec::new();
+
+    for f in &report.findings {
+        if f.status == FindingStatus::Suppressed || f.status == FindingStatus::Resolved {
+            continue;
+        }
+        rules_map.entry(f.rule_id.clone()).or_insert_with(|| {
+            serde_json::json!({
+                "id": f.rule_id,
+                "name": f.rule_id,
+                "shortDescription": { "text": f.title }
+            })
+        });
+        let level = match f.severity {
+            Severity::P0 | Severity::P1 => "error",
+            Severity::P2 => "warning",
+            Severity::P3 => "note",
+        };
+        let locs: Vec<serde_json::Value> = f
+            .evidence
+            .iter()
+            .filter_map(|e| e.source_location.as_ref())
+            .filter_map(|loc| {
+                loc.file.as_ref().map(|file| {
+                    serde_json::json!({
+                        "physicalLocation": {
+                            "artifactLocation": { "uri": file }
+                        }
+                    })
+                })
+            })
+            .take(3)
+            .collect();
+
+        let mut res = serde_json::json!({
+            "ruleId": f.rule_id,
+            "level": level,
+            "message": { "text": format!("{} — {}", f.title, f.description) },
+            "partialFingerprints": { "primaryLocationLineHash": f.fingerprint },
+        });
+        if !locs.is_empty() {
+            res["locations"] = serde_json::Value::Array(locs);
+        }
+        results.push(res);
+    }
+
+    let sarif = serde_json::json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "Beetle Website Integrity Engine",
+                    "version": "0.2.0",
+                    "informationUri": "https://github.com/jaindeepak100/beetle",
+                    "rules": rules_map.into_values().collect::<Vec<_>>(),
+                }
+            },
+            "results": results,
+        }]
+    });
+    serde_json::to_string_pretty(&sarif).unwrap_or_else(|_| "{}".to_string()) + "\n"
+}

@@ -1,0 +1,133 @@
+use crate::ir::Severity;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GatePolicy {
+    #[serde(default = "default_fail_on")]
+    pub fail_on: Vec<Severity>,
+    #[serde(default)]
+    pub fail_on_new_findings: bool,
+    #[serde(default = "default_true")]
+    pub fail_on_regression: bool,
+    #[serde(default)]
+    pub ignore_rules: Vec<String>,
+}
+
+fn default_fail_on() -> Vec<Severity> {
+    vec![Severity::P0]
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for GatePolicy {
+    fn default() -> Self {
+        Self {
+            fail_on: default_fail_on(),
+            fail_on_new_findings: false,
+            fail_on_regression: true,
+            ignore_rules: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeclarativeFactRule {
+    pub entity_type: String,
+    pub predicate: String,
+    pub value_selector: String,
+    #[serde(default = "default_datatype")]
+    pub datatype: String,
+    pub entity_from_path: Option<String>,
+    pub entity_selector: Option<String>,
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub scope: BTreeMap<String, String>,
+}
+
+fn default_datatype() -> String {
+    "number".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeetleConfig {
+    pub dir: Option<String>,
+    #[serde(default = "default_base_url")]
+    pub base_url: String,
+    pub baseline_path: Option<String>,
+    #[serde(default = "default_max_pages")]
+    pub max_pages: usize,
+    #[serde(default)]
+    pub allow_localhost: bool,
+    #[serde(default = "default_tolerance")]
+    pub numeric_tolerance: f64,
+    pub homepage_soft_404_title: Option<String>,
+    #[serde(default)]
+    pub check_static_links: bool,
+    #[serde(default)]
+    pub declarative_facts: Vec<DeclarativeFactRule>,
+    #[serde(default)]
+    pub plugins: Vec<String>,
+    pub librecrawl_json_path: Option<String>,
+    #[serde(default)]
+    pub gate: GatePolicy,
+}
+
+fn default_base_url() -> String {
+    "https://example.com".to_string()
+}
+
+fn default_max_pages() -> usize {
+    5000
+}
+
+fn default_tolerance() -> f64 {
+    0.05
+}
+
+impl Default for BeetleConfig {
+    fn default() -> Self {
+        Self {
+            dir: Some("./public".to_string()),
+            base_url: default_base_url(),
+            baseline_path: Some("./beetle-baseline.json".to_string()),
+            max_pages: default_max_pages(),
+            allow_localhost: false,
+            numeric_tolerance: default_tolerance(),
+            homepage_soft_404_title: None,
+            check_static_links: true,
+            declarative_facts: Vec::new(),
+            plugins: Vec::new(),
+            librecrawl_json_path: None,
+            gate: GatePolicy::default(),
+        }
+    }
+}
+
+impl BeetleConfig {
+    pub fn load(config_path: Option<&Path>) -> Result<Self, String> {
+        let candidate = match config_path {
+            Some(p) => Some(p.to_path_buf()),
+            None => {
+                let p = Path::new("beetle.toml");
+                if p.exists() {
+                    Some(p.to_path_buf())
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(p) = candidate {
+            let raw = fs::read_to_string(&p)
+                .map_err(|e| format!("Failed to read config {}: {e}", p.display()))?;
+            toml::from_str::<BeetleConfig>(&raw)
+                .map_err(|e| format!("Invalid TOML in {}: {e}", p.display()))
+        } else {
+            Ok(Self::default())
+        }
+    }
+}

@@ -1,0 +1,38 @@
+[package]
+name = "beetle-qa"
+version = "0.2.0"
+edition = "2021"
+authors = ["Deepak Jain"]
+license = "MIT"
+description = "Open-source Website Integrity Engine in Rust: SiteGraph IR, Fact Comparability, Template-Clustered Root-Cause Reporting, GSC Rich Results, and zero-flake CI gates."
+repository = "https://github.com/jaindeepak100/beetle"
+keywords = ["website-integrity", "qa", "seo", "site-graph", "sarif"]
+categories = ["command-line-utilities", "web-programming", "development-tools"]
+
+[[bin]]
+name = "beetle"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+scraper = "0.22"
+regex = "1.11"
+rayon = "1.10"
+walkdir = "2.5"
+sha2 = "0.10"
+hex = "0.4"
+url = "2.5"
+chrono = { version = "0.4", features = ["serde"] }
+once_cell = "1.20"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,403 @@
+use crate::ir::{create_finding, DetectionMethod, Evidence, Finding, Severity, SiteGraph};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn is_noindex(robots: Option<&str>) -> bool {
+    robots
+        .map(|r| r.to_lowercase().contains("noindex"))
+        .unwrap_or(false)
+}
+
+pub fn check(graph: &SiteGraph) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut nav_freq: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut total_with_footer = 0usize;
+
+    for r in graph.routes.values() {
+        if !r.nav_signature.is_empty() {
+            *nav_freq.entry(r.nav_signature.as_str()).or_insert(0) += 1;
+        }
+        if !r.footer_signature.is_empty() {
+            total_with_footer += 1;
+        }
+    }
+
+    let total_routes = graph.routes.len();
+    let expect_footer = total_routes >= 5 && (total_with_footer as f64 / total_routes as f64) >= 0.7;
+
+    let (dom_nav, dom_nav_cnt) = nav_freq
+        .iter()
+        .max_by_key(|(_, &c)| c)
+        .map(|(&s, &c)| (s, c))
+        .unwrap_or(("", 0));
+    let dom_nav_links: BTreeSet<&str> = dom_nav.split('|').filter(|s| !s.is_empty()).collect();
+    let check_nav_div = total_routes >= 5
+        && dom_nav_links.len() >= 3
+        && (dom_nav_cnt as f64 / total_routes as f64) >= 0.5;
+
+    let mut all_site_colors = BTreeSet::new();
+
+    for r in graph.routes.values() {
+        let f = &r.text_flags;
+        let noindex = is_noindex(r.robots.as_deref());
+
+        if f.has_soft_404_signal {
+            findings.push(create_finding(
+                "homepage_soft_404",
+                Severity::P0,
+                DetectionMethod::Deterministic,
+                &r.id,
+                format!("Homepage soft-404 detected on {}", r.path),
+                format!("Route {} rendered the homepage title/H1 instead of its dedicated view.", r.path),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("h1".to_string()),
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(r.h1s.first().or(r.title.as_ref()))),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Return a true 404 or 301 redirect instead of silently serving the homepage.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if f.unstyled_chrome {
+            findings.push(create_finding(
+                "unstyled_shared_chrome",
+                Severity::P0,
+                DetectionMethod::Deterministic,
+                &r.id,
+                format!("Unstyled shared navigation chrome on {}", r.path),
+                format!("Route {} renders <header>/<nav> without any matching stylesheet or nav CSS rules.", r.path),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("header".to_string()),
+                    excerpt: None,
+                    observed_value: None,
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Include the shared layout stylesheet in this route's template.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if expect_footer && r.footer_signature.is_empty() && !noindex {
+            findings.push(create_finding(
+                "missing_shared_footer",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &r.id,
+                format!("Missing shared <footer> links on {}", r.path),
+                format!("Most routes render a shared footer, but {} has no <footer> links.", r.path),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("footer".to_string()),
+                    excerpt: None,
+                    observed_value: None,
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Render the shared footer component consistently across all indexable routes.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.template_leaks.is_empty() {
+            findings.push(create_finding(
+                "template_artifact_leak",
+                Severity::P0,
+                DetectionMethod::Deterministic,
+                &format!("{}::{}", r.id, f.template_leaks.join(",")),
+                format!("Template leak ({}) on {}", f.template_leaks.join(", "), r.path),
+                format!("Rendered HTML on {} contains unresolved template artifacts: {}.", r.path, f.template_leaks.join(", ")),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: None,
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.template_leaks)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Fix template interpolation and guard null/empty values before rendering.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.ssr_empty_states.is_empty() && !noindex {
+            findings.push(create_finding(
+                "ssr_empty_state_leak",
+                Severity::P1,
+                DetectionMethod::Deterministic,
+                &format!("{}::empty-state", r.id),
+                format!("SSR empty state ({}) on {}", f.ssr_empty_states.join(", "), r.path),
+                format!("Indexable route {} renders empty/error placeholder text in static HTML.", r.path),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: None,
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.ssr_empty_states)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Hide empty sections or serve cached SSR data instead of empty placeholders.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.currency_sign_bugs.is_empty() {
+            findings.push(create_finding(
+                "currency_sign_typo",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("{}::currency", r.id),
+                format!("Malformed negative currency ({}) on {}", f.currency_sign_bugs.join(", "), r.path),
+                format!("Negative sign appears after currency symbol on {}.", r.path),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: None,
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.currency_sign_bugs)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Format negative currency as -₹X.XX / -$X.XX.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.broken_ordinals.is_empty() {
+            findings.push(create_finding(
+                "broken_english_ordinal",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("{}::ordinal", r.id),
+                format!("Broken English ordinal ({}) on {}", f.broken_ordinals.join(", "), r.path),
+                format!("Invalid ordinal suffix detected on {}.", r.path),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: None,
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.broken_ordinals)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Use a proper English ordinal formatter (1st, 2nd, 3rd, 11th, 12th, 13th).".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.grammar_bugs.is_empty() {
+            findings.push(create_finding(
+                "grammar_plural_bug",
+                Severity::P3,
+                DetectionMethod::Deterministic,
+                &format!("{}::grammar", r.id),
+                format!("Singular/plural mismatch ({}) on {}", f.grammar_bugs.join(", "), r.path),
+                format!("Plural noun used with count 1 on {}.", r.path),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: None,
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.grammar_bugs)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Use singular nouns when count === 1.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if check_nav_div && !r.nav_signature.is_empty() && !noindex {
+            let page_links: BTreeSet<&str> = r.nav_signature.split('|').filter(|s| !s.is_empty()).collect();
+            let missing: Vec<&str> = dom_nav_links.difference(&page_links).copied().collect();
+            if missing.len() >= 2 {
+                findings.push(create_finding(
+                    "nav_set_divergence",
+                    Severity::P2,
+                    DetectionMethod::Deterministic,
+                    &format!("{}::nav-div", r.id),
+                    format!("Navigation diverges from sitewide header on {} (missing {})", r.path, missing.join(", ")),
+                    format!("Route {} is missing {} primary navigation links present across the rest of the site.", r.path, missing.len()),
+                    vec![Evidence {
+                        route: Some(r.path.clone()),
+                        selector: Some("nav".to_string()),
+                        excerpt: None,
+                        observed_value: Some(serde_json::json!(missing)),
+                        source_type: Some(r.source_type),
+                        source_location: r.source_location.clone(),
+                        observation_id: None,
+                    }],
+                    vec![r.path.clone()],
+                    vec![],
+                    vec![r.template_id.clone()],
+                    Some("Render the shared sitewide navigation component on this route.".to_string()),
+                    "beetle:template",
+                ));
+            }
+        }
+
+        if !f.has_main_landmark && !noindex {
+            findings.push(create_finding(
+                "missing_main_landmark",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("{}::no-main", r.id),
+                format!("Missing <main> landmark on {}", r.path),
+                format!("Page {} has no <main> or role=\"main\" landmark.", r.path),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("body".to_string()),
+                    excerpt: None,
+                    observed_value: None,
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Wrap primary page content inside a semantic <main> element.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.skipped_heading_levels.is_empty() {
+            findings.push(create_finding(
+                "skipped_heading_levels",
+                Severity::P3,
+                DetectionMethod::Deterministic,
+                &format!("{}::heading-skip", r.id),
+                format!("Skipped heading level ({}) on {}", f.skipped_heading_levels.join(", "), r.path),
+                format!("Heading hierarchy jumps levels on {}.", r.path),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: None,
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.skipped_heading_levels)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Use sequential heading levels (h1 -> h2 -> h3) without skipping.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if f.unlabeled_form_controls > 0 {
+            findings.push(create_finding(
+                "unlabeled_form_control",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("{}::form-labels", r.id),
+                format!("{} form input/select control(s) missing accessible label on {}", f.unlabeled_form_controls, r.path),
+                format!("Route {} contains {} form control(s) without <label> or aria-label.", r.path, f.unlabeled_form_controls),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("input, select, textarea".to_string()),
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.unlabeled_form_controls)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Associate a <label for='...'> or add aria-label to every interactive input/select.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.label_name_mismatches.is_empty() {
+            findings.push(create_finding(
+                "label_content_name_mismatch",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("{}::label-name", r.id),
+                format!("Visible button/link text mismatches aria-label on {}", r.path),
+                format!("Accessible name does not contain visible label: {}.", f.label_name_mismatches.join("; ")),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("button[aria-label], a[aria-label]".to_string()),
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.label_name_mismatches)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Remove redundant aria-label or ensure it includes the visible button/link text.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        for c in &f.inline_hex_colors {
+            all_site_colors.insert(c.clone());
+        }
+    }
+
+    if all_site_colors.len() > 40 {
+        findings.push(create_finding(
+            "color_token_sprawl",
+            Severity::P3,
+            DetectionMethod::Heuristic,
+            "sitewide::color-sprawl",
+            format!("Design-token color sprawl: {} distinct hex colors across inline styles", all_site_colors.len()),
+            format!("{} unique hex colors appear across site templates (> 40 threshold), indicating inconsistent styling tokens.", all_site_colors.len()),
+            vec![Evidence {
+                route: Some("/".to_string()),
+                selector: Some("style".to_string()),
+                excerpt: None,
+                observed_value: Some(serde_json::json!(all_site_colors.iter().take(15).collect::<Vec<_>>())),
+                source_type: None,
+                source_location: None,
+                observation_id: None,
+            }],
+            vec!["/".to_string()],
+            vec![],
+            vec![],
+            Some("Consolidate page colors onto shared CSS custom properties (--brand, --bg, --surface, --ink, --muted).".to_string()),
+            "beetle:template",
+        ));
+    }
+
+    findings
+}
