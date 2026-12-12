@@ -16,9 +16,9 @@ use chrono::Utc;
 use config::BeetleConfig;
 use extract::{compile_declarative_rules, extract_page_compiled};
 use ingest::{
-    discover_static_html, fetch_remote_robots_rules, fetch_remote_sitemap_urls,
-    fetch_safe_live_page_pooled, read_static_page, LiveClientPool, PagePayload, PersistentRenderer,
-    RobotsRules,
+    discover_static_html, fetch_remote_llms_txt, fetch_remote_robots_rules,
+    fetch_remote_sitemap_urls, fetch_safe_live_page_pooled, ingest_json_feed, parse_llms_txt,
+    read_static_page, LiveClientPool, LlmsTxtDoc, PagePayload, PersistentRenderer, RobotsRules,
 };
 use ir::{Finding, GraphContribution, SiteGraph, IR_VERSION};
 use plugins::{ingest_librecrawl_json, run_external_plugin};
@@ -72,6 +72,7 @@ pub fn run_beetle_with_live(
     let mut graph = SiteGraph::new(&effective_config.base_url);
     let mut sitemap_urls = BTreeSet::new();
     let mut robots_rules: Option<RobotsRules> = None;
+    let mut llms_txt: Option<LlmsTxtDoc> = None;
     let mut static_root_buf = None;
 
     // Precompile all declarative regexes & CSS selectors ONCE before parallel/live extraction
@@ -84,9 +85,15 @@ pub fn run_beetle_with_live(
             .map(|u| u.origin())
             .or_else(|| url::Url::parse(&effective_config.base_url).ok().map(|u| u.origin()));
 
-        // Fetch remote /robots.txt (applies to both single-URL and --crawl live scans)
+        // Fetch remote /robots.txt and /llms.txt (applies to both single-URL and --crawl live scans)
         robots_rules =
             fetch_remote_robots_rules(&pool, &live_urls[0], effective_config.allow_localhost);
+        llms_txt = fetch_remote_llms_txt(
+            &pool,
+            &live_urls[0],
+            &effective_config.base_url,
+            effective_config.allow_localhost,
+        );
 
         let mut queue: VecDeque<(String, usize)> = live_urls
             .iter()
@@ -222,6 +229,25 @@ pub fn run_beetle_with_live(
             }
         }
 
+        let llms_path = root.join("llms.txt");
+        if llms_path.exists() {
+            if let Ok(txt) = fs::read_to_string(&llms_path) {
+                llms_txt = Some(parse_llms_txt(
+                    &txt,
+                    &effective_config.base_url,
+                    ir::SourceType::Build,
+                ));
+            }
+        }
+
+        // Native static JSON data feeds ([[json_feeds]]) for HTML <-> JSON/API drift detection
+        for feed_rule in &effective_config.json_feeds {
+            match ingest_json_feed(root, feed_rule) {
+                Ok(c) => graph.apply_contributions(vec![c]),
+                Err(err) => eprintln!("[beetle json_feed warning] {err}"),
+            }
+        }
+
         // Parallel streaming extraction via Rayon — each thread parses 1 HTML doc, extracts IR, drops DOM!
         let contributions: Vec<GraphContribution> = files
             .par_iter()
@@ -266,6 +292,7 @@ pub fn run_beetle_with_live(
         &sitemap_urls,
         static_root_buf.as_deref(),
         robots_rules.as_ref(),
+        llms_txt.as_ref(),
     );
     raw_findings.extend(plugin_findings);
 

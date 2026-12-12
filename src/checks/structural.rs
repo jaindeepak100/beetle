@@ -1,5 +1,5 @@
 use crate::config::BeetleConfig;
-use crate::ingest::RobotsRules;
+use crate::ingest::{LlmsTxtDoc, RobotsRules};
 use crate::ir::{
     create_finding, normalize_route_path, DetectionMethod, Evidence, Finding, Severity, SiteGraph,
     SourceType,
@@ -29,6 +29,7 @@ pub fn check(
     sitemap_urls: &BTreeSet<String>,
     static_root: Option<&Path>,
     robots_rules: Option<&RobotsRules>,
+    llms_txt: Option<&LlmsTxtDoc>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut h1_index: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -604,6 +605,118 @@ pub fn check(
             }
         }
     }
+
+        // 7c. /llms.txt conformance & cross-artifact link/noindex parity
+        if let Some(llms) = llms_txt {
+            if !llms.has_h1_title {
+                findings.push(create_finding(
+                    "llms_txt_malformed",
+                    Severity::P2,
+                    DetectionMethod::Deterministic,
+                    "llms.txt::missing-h1",
+                    "/llms.txt is missing a top-level `# Title` heading".to_string(),
+                    "Per the llms.txt specification, /llms.txt must begin with a Markdown H1 (`# Site Name`) heading.".to_string(),
+                    vec![Evidence {
+                        route: Some("/llms.txt".to_string()),
+                        selector: Some("llms.txt".to_string()),
+                        excerpt: None,
+                        observed_value: Some(serde_json::json!(false)),
+                        source_type: Some(llms.source_type),
+                        source_location: None,
+                        observation_id: None,
+                    }],
+                    vec!["/llms.txt".to_string()],
+                    vec![],
+                    vec![],
+                    Some("Add a top-level `# <Project Name>` heading at the start of /llms.txt.".to_string()),
+                    "beetle:structural",
+                ));
+            }
+            let route_by_path: BTreeMap<&str, &crate::ir::RouteNode> = graph
+                .routes
+                .values()
+                .map(|r| (r.path.as_str(), r))
+                .collect();
+            for lp in &llms.linked_paths {
+                if let Some(route) = route_by_path.get(lp.as_str()) {
+                    if let Some(code) = route.status_code {
+                        if code >= 400 {
+                            findings.push(create_finding(
+                                "llms_txt_broken_link",
+                                Severity::P1,
+                                DetectionMethod::Deterministic,
+                                &format!("llms.txt::broken::{lp}"),
+                                format!("/llms.txt links to broken route {lp} (HTTP {code})"),
+                                format!("AI-discovery manifest /llms.txt links to {lp}, which returned HTTP {code}."),
+                                vec![Evidence {
+                                    route: Some("/llms.txt".to_string()),
+                                    selector: Some("llms.txt".to_string()),
+                                    excerpt: Some(lp.clone()),
+                                    observed_value: Some(serde_json::json!(code)),
+                                    source_type: Some(llms.source_type),
+                                    source_location: None,
+                                    observation_id: None,
+                                }],
+                                vec!["/llms.txt".to_string(), lp.clone()],
+                                vec![],
+                                vec![],
+                                Some("Fix the target route or remove the broken URL from /llms.txt.".to_string()),
+                                "beetle:structural",
+                            ));
+                        }
+                    }
+                    if is_noindex(route.robots.as_deref()) {
+                        findings.push(create_finding(
+                            "llms_txt_noindex_link",
+                            Severity::P1,
+                            DetectionMethod::Deterministic,
+                            &format!("llms.txt::noindex::{lp}"),
+                            format!("/llms.txt links to noindex route {lp}"),
+                            format!("AI-discovery manifest /llms.txt advertises {lp}, which emits robots=\"{}\".", route.robots.as_deref().unwrap_or("")),
+                            vec![Evidence {
+                                route: Some("/llms.txt".to_string()),
+                                selector: Some("llms.txt".to_string()),
+                                excerpt: Some(lp.clone()),
+                                observed_value: Some(serde_json::json!(route.robots)),
+                                source_type: Some(llms.source_type),
+                                source_location: None,
+                                observation_id: None,
+                            }],
+                            vec!["/llms.txt".to_string(), lp.clone()],
+                            vec![],
+                            vec![],
+                            Some("Remove noindex routes from /llms.txt or allow indexing on the target page.".to_string()),
+                            "beetle:structural",
+                        ));
+                    }
+                } else if let Some(root) = static_root {
+                    if !static_target_exists(root, lp) {
+                        findings.push(create_finding(
+                            "llms_txt_broken_link",
+                            Severity::P1,
+                            DetectionMethod::Deterministic,
+                            &format!("llms.txt::broken::{lp}"),
+                            format!("/llms.txt links to missing route/file {lp}"),
+                            format!("AI-discovery manifest /llms.txt links to {lp}, which does not exist in the build directory."),
+                            vec![Evidence {
+                                route: Some("/llms.txt".to_string()),
+                                selector: Some("llms.txt".to_string()),
+                                excerpt: Some(lp.clone()),
+                                observed_value: Some(serde_json::json!(lp)),
+                                source_type: Some(llms.source_type),
+                                source_location: None,
+                                observation_id: None,
+                            }],
+                            vec!["/llms.txt".to_string()],
+                            vec![],
+                            vec![],
+                            Some("Restore the missing route/file or remove the dead link from /llms.txt.".to_string()),
+                            "beetle:structural",
+                        ));
+                    }
+                }
+            }
+        }
 
     // 8. Orphan routes & click-depth (>3 clicks from "/")
     if graph.routes.len() >= 3 && graph.routes.values().any(|r| r.path == "/") {

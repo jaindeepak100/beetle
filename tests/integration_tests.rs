@@ -1,6 +1,6 @@
 use beetle_qa::baseline::{apply_baseline_diff, load_baseline, save_baseline};
 use beetle_qa::comparability::{compare_facts, compare_facts_with_config, ComparabilityOutcome};
-use beetle_qa::config::{BeetleConfig, DeclarativeFactRule};
+use beetle_qa::config::{BeetleConfig, DeclarativeFactRule, JsonFeedRule};
 use beetle_qa::derive_origin_from_url;
 use beetle_qa::ingest::{
     assert_safe_url, render_with_external_cmd, resolve_and_validate_url, split_command_args,
@@ -9,7 +9,8 @@ use beetle_qa::ingest::{
 use beetle_qa::ir::{FactNode, FindingStatus, GraphContribution, ObservationNode, SiteGraph, SourceType};
 use beetle_qa::mcp::{handle_mcp_request, handle_mcp_request_with_cache, McpSessionCache};
 use beetle_qa::reporters::{
-    format_agent_manifest, format_agent_manifest_with_source_map, format_markdown, format_sarif,
+    format_agent_manifest, format_agent_manifest_with_source_map, format_junit, format_markdown,
+    format_sarif,
 };
 use beetle_qa::run_beetle;
 use std::collections::{BTreeMap, BTreeSet};
@@ -664,4 +665,74 @@ fn tier2_json_ld_scopes_and_source_map_and_mcp_annotations_cache() {
     let g_json: serde_json::Value =
         serde_json::from_str(graph_call["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(g_json["entities"], 1);
+}
+
+
+#[test]
+fn tier2_llms_txt_parity_json_feed_drift_and_junit_xml() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("products/pro-plan")).unwrap();
+    fs::create_dir_all(pub_dir.join("draft")).unwrap();
+    fs::create_dir_all(pub_dir.join("data")).unwrap();
+
+    // HTML Product page says $199 USD
+    fs::write(
+        pub_dir.join("products/pro-plan/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Pro Plan</title><meta name="description" content="Pro Plan"><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","@id":"pro-plan","name":"Pro Plan","offers":{"@type":"Offer","price":"199","priceCurrency":"USD"}}</script></head><body><main><h1>Pro Plan</h1></main></body></html>"#,
+    ).unwrap();
+
+    // Noindex draft page linked from llms.txt
+    fs::write(
+        pub_dir.join("draft/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Draft</title><meta name="robots" content="noindex, nofollow"></head><body><main><h1>Draft</h1></main></body></html>"#,
+    ).unwrap();
+
+    // Static JSON feed says $249 USD (HTML <-> JSON drift!)
+    fs::write(
+        pub_dir.join("data/products.json"),
+        r#"{"products":[{"sku":"pro-plan","price":249}]}"#,
+    ).unwrap();
+
+    // Malformed llms.txt (missing `# Title`) linking to a broken route + a noindex route
+    fs::write(
+        pub_dir.join("llms.txt"),
+        "Acme Docs\n- [Pro Plan](https://acme.example.com/products/pro-plan)\n- [Broken](https://acme.example.com/missing-page)\n- [Draft](https://acme.example.com/draft)\n",
+    ).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://acme.example.com".to_string();
+    cfg.baseline_path = None;
+    let mut scope_en = BTreeMap::new();
+    scope_en.insert("lang".to_string(), "en".to_string());
+    cfg.json_feeds = vec![JsonFeedRule {
+        path: "data/products.json".to_string(),
+        items_key: Some("products".to_string()),
+        entity_type: "product".to_string(),
+        id_field: "sku".to_string(),
+        predicate: "price".to_string(),
+        value_field: "price".to_string(),
+        datatype: "currency".to_string(),
+        unit: Some("USD".to_string()),
+        scope: scope_en,
+    }];
+
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    let rules: BTreeSet<&str> = res.report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    for expected in [
+        "cross_route_fact_contradiction",
+        "llms_txt_malformed",
+        "llms_txt_broken_link",
+        "llms_txt_noindex_link",
+    ] {
+        assert!(rules.contains(expected), "Missing expected rule: {expected} (found: {rules:?})");
+    }
+
+    // Verify JUnit XML output
+    let junit = format_junit(&res.report);
+    assert!(junit.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
+    assert!(junit.contains("<testsuites"));
+    assert!(junit.contains(r#"classname="beetle.cross_route_fact_contradiction""#));
+    assert!(junit.contains("<failure type=\"P0\""));
 }

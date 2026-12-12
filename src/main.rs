@@ -2,7 +2,7 @@ use beetle_qa::baseline::{load_baseline, save_baseline};
 use beetle_qa::config::BeetleConfig;
 use beetle_qa::mcp::run_mcp_stdio;
 use beetle_qa::reporters::{
-    format_agent_manifest_with_source_map, format_json, format_markdown, format_sarif,
+    format_agent_manifest_with_source_map, format_json, format_junit, format_markdown, format_sarif,
 };
 use beetle_qa::{run_beetle, run_beetle_with_live, LiveOptions};
 use clap::{Parser, Subcommand};
@@ -37,6 +37,8 @@ enum Commands {
         #[arg(long)]
         sarif: bool,
         #[arg(long)]
+        junit: bool,
+        #[arg(long)]
         agent: bool,
     },
     /// Run SSRF-hardened live HTTP checks (+ optional LibreCrawl JSON ingest)
@@ -64,6 +66,8 @@ enum Commands {
         #[arg(long)]
         sarif: bool,
         #[arg(long)]
+        junit: bool,
+        #[arg(long)]
         agent: bool,
     },
     /// Run full configured integrity gate & exit non-zero on policy failure
@@ -81,6 +85,8 @@ enum Commands {
         json: bool,
         #[arg(long)]
         sarif: bool,
+        #[arg(long)]
+        junit: bool,
         #[arg(long)]
         agent: bool,
     },
@@ -149,12 +155,15 @@ fn emit_report(
     cfg: &BeetleConfig,
     json: bool,
     sarif: bool,
+    junit: bool,
     agent: bool,
 ) {
     if json {
         print!("{}", format_json(report));
     } else if sarif {
         print!("{}", format_sarif(report));
+    } else if junit {
+        print!("{}", format_junit(report));
     } else if agent {
         print!("{}", format_agent_manifest_with_source_map(report, &cfg.source_map));
     } else {
@@ -185,10 +194,10 @@ fail_on_regression = true
             fs::write(p, template).expect("write beetle.toml");
             println!("Created beetle.toml");
         }
-        Commands::Fast { dir, config, base_url, baseline, max_pages, json, sarif, agent } => {
+        Commands::Fast { dir, config, base_url, baseline, max_pages, json, sarif, junit, agent } => {
             let cfg = load_and_override(config, dir, base_url, baseline, max_pages);
             match run_beetle("fast", &cfg, &[]) {
-                Ok(res) => emit_report(&res.report, &cfg, json, sarif, agent),
+                Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent),
                 Err(e) => {
                     eprintln!("Beetle error: {e}");
                     process::exit(1);
@@ -207,6 +216,7 @@ fail_on_regression = true
             librecrawl_json,
             json,
             sarif,
+            junit,
             agent,
         } => {
             let urls: Vec<String> = url
@@ -228,18 +238,18 @@ fail_on_regression = true
             }
             let opts = LiveOptions { crawl, max_depth };
             match run_beetle_with_live("live", &cfg, &urls, &opts) {
-                Ok(res) => emit_report(&res.report, &cfg, json, sarif, agent),
+                Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent),
                 Err(e) => {
                     eprintln!("Beetle error: {e}");
                     process::exit(1);
                 }
             }
         }
-        Commands::Gate { dir, config, base_url, baseline, max_pages, json, sarif, agent } => {
+        Commands::Gate { dir, config, base_url, baseline, max_pages, json, sarif, junit, agent } => {
             let cfg = load_and_override(config, dir, base_url, baseline, max_pages);
             match run_beetle("fast", &cfg, &[]) {
                 Ok(res) => {
-                    emit_report(&res.report, &cfg, json, sarif, agent);
+                    emit_report(&res.report, &cfg, json, sarif, junit, agent);
                     if !res.report.passed {
                         process::exit(2);
                     }

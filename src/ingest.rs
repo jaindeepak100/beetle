@@ -1,4 +1,9 @@
-use crate::ir::{normalize_route_path, SourceLocation, SourceType};
+use crate::config::JsonFeedRule;
+use crate::ir::{
+    normalize_route_path, stable_hash, EntityNode, FactNode, GraphContribution, ObservationNode,
+    SourceLocation, SourceType,
+};
+use chrono::Utc;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -13,6 +18,179 @@ use std::time::Duration;
 use walkdir::WalkDir;
 
 static LOC_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)<loc>\s*([^<\s]+)\s*</loc>").unwrap());
+static MD_LINK_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\[[^\]]*\]\(([^)\s]+)\)").unwrap());
+
+/// Parsed `/llms.txt` document for conformance and cross-artifact link validation.
+#[derive(Debug, Clone)]
+pub struct LlmsTxtDoc {
+    pub has_h1_title: bool,
+    pub linked_paths: Vec<String>,
+    pub source_type: SourceType,
+}
+
+pub fn parse_llms_txt(content: &str, base_url: &str, source_type: SourceType) -> LlmsTxtDoc {
+    let has_h1_title = content
+        .lines()
+        .any(|l| l.trim_start().starts_with("# ") && l.trim().len() > 2);
+    let base_parsed = url::Url::parse(base_url).ok();
+    let mut linked = BTreeSet::new();
+
+    for cap in MD_LINK_RE.captures_iter(content) {
+        if let Some(m) = cap.get(1) {
+            let raw = m.as_str().trim();
+            if raw.is_empty() || raw.starts_with('#') || raw.starts_with("mailto:") {
+                continue;
+            }
+            if let Some(base_u) = &base_parsed {
+                if let Ok(resolved) = base_u.join(raw) {
+                    if resolved.origin() == base_u.origin() {
+                        linked.insert(normalize_route_path(resolved.path(), base_url));
+                    }
+                }
+            } else if raw.starts_with('/') {
+                linked.insert(normalize_route_path(raw, base_url));
+            }
+        }
+    }
+
+    LlmsTxtDoc {
+        has_h1_title,
+        linked_paths: linked.into_iter().collect(),
+        source_type,
+    }
+}
+
+/// Fetch and parse remote `{origin}/llms.txt` using the DNS-pinned keep-alive pool.
+pub fn fetch_remote_llms_txt(
+    pool: &LiveClientPool,
+    seed_url: &str,
+    base_url: &str,
+    allow_localhost: bool,
+) -> Option<LlmsTxtDoc> {
+    let parsed = url::Url::parse(seed_url).ok()?;
+    let llms_url = parsed.join("/llms.txt").ok()?;
+    let (_u, pinned) = resolve_and_validate_url(llms_url.as_str(), allow_localhost).ok()?;
+    let client = pool.get_or_build(pinned).ok()?;
+    let resp = client.get(llms_url.as_str()).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.text().ok()?;
+    Some(parse_llms_txt(&body, base_url, SourceType::Live))
+}
+
+/// Native static JSON feed ingestion (`[[json_feeds]]` in `beetle.toml`) so Beetle catches
+/// HTML <-> JSON/API drift directly in the SiteGraph without writing an external plugin.
+pub fn ingest_json_feed(root_dir: &Path, rule: &JsonFeedRule) -> Result<GraphContribution, String> {
+    let full_path = root_dir.join(&rule.path);
+    let raw = fs::read_to_string(&full_path)
+        .map_err(|e| format!("Failed reading JSON feed {}: {e}", full_path.display()))?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid JSON in feed {}: {e}", full_path.display()))?;
+
+    let items: &[serde_json::Value] = if let Some(key) = &rule.items_key {
+        parsed
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| a.as_slice())
+            .ok_or_else(|| format!("JSON feed {} missing array field `{key}`", rule.path))?
+    } else {
+        parsed
+            .as_array()
+            .map(|a| a.as_slice())
+            .ok_or_else(|| format!("JSON feed {} root is not an array (set items_key)", rule.path))?
+    };
+
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    let content_hash = hex::encode(hasher.finalize());
+    let now = Utc::now().to_rfc3339();
+    let route_id = format!("route:/{}", rule.path.trim_start_matches('/'));
+
+    let mut contrib = GraphContribution::default();
+    for item in items {
+        let Some(raw_id) = item.get(&rule.id_field).and_then(|v| {
+            v.as_str()
+                .map(|s| s.trim().to_string())
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+        }) else {
+            continue;
+        };
+        if raw_id.is_empty() {
+            continue;
+        }
+        let slug: String = raw_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string();
+        if slug.is_empty() {
+            continue;
+        }
+
+        let Some(raw_val) = item.get(&rule.value_field) else {
+            continue;
+        };
+        let value = if matches!(rule.datatype.as_str(), "number" | "currency" | "percentage") {
+            if let Some(n) = raw_val.as_f64() {
+                serde_json::json!(n)
+            } else if let Some(s) = raw_val.as_str().and_then(|s| s.replace(',', "").trim().parse::<f64>().ok()) {
+                serde_json::json!(s)
+            } else {
+                continue;
+            }
+        } else if let Some(s) = raw_val.as_str() {
+            serde_json::Value::String(s.trim().to_string())
+        } else {
+            raw_val.clone()
+        };
+
+        let entity_id = format!("{}:{slug}", rule.entity_type);
+        let obs_id = format!(
+            "obs:{}",
+            stable_hash(&format!("{route_id}:{entity_id}:{}:{value}", rule.predicate))
+        );
+        contrib.observations.push(ObservationNode {
+            id: obs_id.clone(),
+            route_id: Some(route_id.clone()),
+            source_type: SourceType::Build,
+            observed_at: now.clone(),
+            selector: Some(format!("{}[{slug}].{}", rule.path, rule.value_field)),
+            content_hash: content_hash.clone(),
+            excerpt: Some(format!("{}={value}", rule.predicate)),
+            provenance: "beetle:json-feed".to_string(),
+            source_location: Some(SourceLocation {
+                kind: "data".to_string(),
+                file: Some(rule.path.clone()),
+                line: None,
+                route: Some(format!("/{}", rule.path.trim_start_matches('/'))),
+            }),
+        });
+        contrib.entities.push(EntityNode {
+            id: entity_id.clone(),
+            entity_type: rule.entity_type.clone(),
+            names: vec![raw_id],
+            fact_ids: Vec::new(),
+            relationship_ids: Vec::new(),
+        });
+        contrib.facts.push(FactNode {
+            id: String::new(),
+            entity_id,
+            predicate: rule.predicate.clone(),
+            value,
+            datatype: rule.datatype.clone(),
+            unit: rule.unit.clone(),
+            scope: rule.scope.clone(),
+            valid_from: None,
+            valid_until: None,
+            observation_ids: vec![obs_id],
+        });
+    }
+
+    Ok(contrib)
+}
 
 #[derive(Debug, Clone)]
 pub struct PagePayload {

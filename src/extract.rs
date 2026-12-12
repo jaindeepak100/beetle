@@ -304,17 +304,20 @@ fn hydrate_json_ld_facts(
             base_scope.insert("area".to_string(), area.to_ascii_lowercase());
         }
 
-        // Product (gtin* -> sku -> @id -> name; extracts priceValidUntil & areaServed)
+        // Product (@id -> gtin* -> sku -> name; extracts priceValidUntil & areaServed)
         if types.iter().any(|t| t == "Product") {
             let name = json_str(block, "name").unwrap_or_default();
-            let slug = json_str(block, "gtin")
-                .or_else(|| json_str(block, "gtin13"))
-                .or_else(|| json_str(block, "gtin14"))
-                .or_else(|| json_str(block, "gtin12"))
-                .or_else(|| json_str(block, "gtin8"))
-                .or_else(|| json_str(block, "sku"))
-                .map(|k| slugify(&k))
-                .or_else(|| json_str(block, "@id").map(|id| normalize_schema_id(&id)))
+            let slug = json_str(block, "@id")
+                .map(|id| normalize_schema_id(&id))
+                .or_else(|| {
+                    json_str(block, "gtin")
+                        .or_else(|| json_str(block, "gtin13"))
+                        .or_else(|| json_str(block, "gtin14"))
+                        .or_else(|| json_str(block, "gtin12"))
+                        .or_else(|| json_str(block, "gtin8"))
+                        .or_else(|| json_str(block, "sku"))
+                        .map(|k| slugify(&k))
+                })
                 .unwrap_or_else(|| slugify(&name));
 
             if let Some(offers) = block.get("offers") {

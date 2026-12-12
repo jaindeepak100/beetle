@@ -49,6 +49,10 @@ fn rule_meta(rule_id: &str) -> (&'static str, &'static str) {
             "Internal Link Topology & Discovery",
             "Orphan pages and deeply buried routes receive minimal internal PageRank and are frequently ignored by search engine crawlers.",
         ),
+        "llms_txt_malformed" | "llms_txt_broken_link" | "llms_txt_noindex_link" => (
+            "AI Discovery & llms.txt Parity",
+            "Malformed or stale /llms.txt manifests send AI crawlers and coding agents to dead or noindex URLs, degrading LLM citations.",
+        ),
         "missing_security_headers" => (
             "HTTP Security Headers",
             "Missing HSTS, X-Content-Type-Options, or clickjacking protection weakens transport and browser security posture.",
@@ -373,4 +377,68 @@ pub fn format_sarif(report: &GateReport) -> String {
         }]
     });
     serde_json::to_string_pretty(&sarif).unwrap_or_else(|_| "{}".to_string()) + "\n"
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// JUnit XML report for GitLab CI, Jenkins, Azure DevOps, and CircleCI test-result dashboards.
+pub fn format_junit(report: &GateReport) -> String {
+    let active: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.status != FindingStatus::Suppressed && f.status != FindingStatus::Resolved)
+        .collect();
+    let time_sec = format!("{:.3}", report.duration_ms as f64 / 1000.0);
+    let total_tests = active.len().max(1);
+    let failures = active.len();
+
+    let mut out = String::new();
+    out.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    out.push('\n');
+    out.push_str(&format!(
+        r#"<testsuites name="Beetle Website Integrity Engine" tests="{total_tests}" failures="{failures}" time="{time_sec}">"#
+    ));
+    out.push('\n');
+    out.push_str(&format!(
+        r#"  <testsuite name="{}" tests="{total_tests}" failures="{failures}" time="{time_sec}">"#,
+        xml_escape(&report.base_url)
+    ));
+    out.push('\n');
+
+    if active.is_empty() {
+        out.push_str(&format!(
+            r#"    <testcase classname="beetle.gate" name="site_integrity_pass" time="{time_sec}"/>"#
+        ));
+        out.push('\n');
+    } else {
+        for f in active {
+            let routes = f.affected_routes.join(", ");
+            let rem = f.remediation.as_deref().unwrap_or("");
+            out.push_str(&format!(
+                r#"    <testcase classname="beetle.{}" name="{}">"#,
+                xml_escape(&f.rule_id),
+                xml_escape(&f.title)
+            ));
+            out.push('\n');
+            out.push_str(&format!(
+                r#"      <failure type="{:?}" message="{}">Routes: {}&#10;Details: {}&#10;Remediation: {}</failure>"#,
+                f.severity,
+                xml_escape(&f.title),
+                xml_escape(&routes),
+                xml_escape(&f.description),
+                xml_escape(rem)
+            ));
+            out.push('\n');
+            out.push_str("    </testcase>\n");
+        }
+    }
+
+    out.push_str("  </testsuite>\n</testsuites>\n");
+    out
 }

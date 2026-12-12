@@ -54,6 +54,27 @@ fn default_datatype() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JsonFeedRule {
+    /// Relative path inside build `dir` (e.g. `data/products.json`)
+    pub path: String,
+    /// Optional top-level array field name if the JSON root is an object (e.g. `products` or `players`)
+    pub items_key: Option<String>,
+    /// Entity type prefix (e.g. `product`, `player`)
+    pub entity_type: String,
+    /// JSON field name for canonical entity slug/id (e.g. `sku`, `slug`, `id`)
+    pub id_field: String,
+    /// Predicate name (e.g. `price`, `mvi`)
+    pub predicate: String,
+    /// JSON field name for the fact value (e.g. `price`, `mvi_cr`)
+    pub value_field: String,
+    #[serde(default = "default_datatype")]
+    pub datatype: String,
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub scope: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BeetleConfig {
     pub dir: Option<String>,
     #[serde(default = "default_base_url")]
@@ -76,6 +97,8 @@ pub struct BeetleConfig {
     pub check_static_links: bool,
     #[serde(default)]
     pub declarative_facts: Vec<DeclarativeFactRule>,
+    #[serde(default)]
+    pub json_feeds: Vec<JsonFeedRule>,
     #[serde(default)]
     pub plugins: Vec<String>,
     pub librecrawl_json_path: Option<String>,
@@ -112,6 +135,7 @@ impl Default for BeetleConfig {
             homepage_soft_404_title: None,
             check_static_links: true,
             declarative_facts: Vec::new(),
+            json_feeds: Vec::new(),
             plugins: Vec::new(),
             librecrawl_json_path: None,
             render_cmd: None,
