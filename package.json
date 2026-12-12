@@ -1,0 +1,74 @@
+{
+  "name": "beetle-qa",
+  "version": "0.1.0",
+  "description": "Open-source Website Integrity Engine: SiteGraph IR, Fact Comparability, cross-page consistency, GSC Rich Results, and pluggable QA adapters.",
+  "author": "Deepak Jain",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jaindeepak100/beetle.git"
+  },
+  "homepage": "https://github.com/jaindeepak100/beetle#readme",
+  "type": "module",
+  "bin": {
+    "beetle": "./dist/cli/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "website-integrity",
+    "qa",
+    "site-graph",
+    "consistency",
+    "seo",
+    "rich-results",
+    "ci-gate",
+    "programmatic-seo",
+    "sarif",
+    "ai-agents"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-tests/tests/*.test.js",
+    "test:ts": "npm run build && tsc -p tsconfig.test.json && node --test dist-tests/tests/*.test.js",
+    "clean": "rm -rf dist dist-tests .beetle-cache"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "html-validate": "^9.0.0",
+    "linkinator": "^6.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "playwright-core": "^1.66.0",
+    "typescript": "^5.7.0"
+  },
+  "peerDependencies": {
+    "lighthouse": ">=12.0.0",
+    "playwright": ">=1.40.0"
+  },
+  "peerDependenciesMeta": {
+    "playwright": {
+      "optional": true
+    },
+    "lighthouse": {
+      "optional": true
+    }
+  }
+}

@@ -1,0 +1,26 @@
+name: Beetle Integrity Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  beetle-gate:
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+      - name: Run Beetle Gate (SARIF)
+        run: npx beetle gate ./public --sarif > beetle.sarif
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: beetle.sarif
