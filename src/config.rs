@@ -14,6 +14,18 @@ pub struct GatePolicy {
     pub fail_on_regression: bool,
     #[serde(default)]
     pub ignore_rules: Vec<String>,
+    /// When true, only deterministic (mechanical) findings can fail the CI gate;
+    /// heuristic/judgment findings are still reported for human review.
+    #[serde(default)]
+    pub mechanical_only: bool,
+    /// Rule IDs that CANNOT be suppressed by `beetle-baseline.json` or `ignore_rules`.
+    /// All `invariant_*` rules are always non-suppressible even if omitted here.
+    #[serde(default)]
+    pub non_suppressible_rules: Vec<String>,
+    /// Optional anti-cheating ceiling: fail `beetle baseline` if a single update adds
+    /// more than this many new active/suppressed entries (unless `--force` is passed).
+    #[serde(default)]
+    pub max_baseline_growth: Option<usize>,
 }
 
 fn default_fail_on() -> Vec<Severity> {
@@ -24,6 +36,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_invariant_severity() -> Severity {
+    Severity::P0
+}
+
 impl Default for GatePolicy {
     fn default() -> Self {
         Self {
@@ -31,8 +47,28 @@ impl Default for GatePolicy {
             fail_on_new_findings: false,
             fail_on_regression: true,
             ignore_rules: Vec::new(),
+            mechanical_only: false,
+            non_suppressible_rules: Vec::new(),
+            max_baseline_growth: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InvariantRule {
+    pub name: String,
+    /// One of: `min_routes`, `max_routes`, `require_route`, `forbid_zero_values`,
+    /// `require_schema`, `forbid_noindex_on`, `min_entities`
+    pub kind: String,
+    pub route_prefix: Option<String>,
+    pub route: Option<String>,
+    pub min: Option<usize>,
+    pub max: Option<usize>,
+    pub schema_type: Option<String>,
+    pub entity_type: Option<String>,
+    pub predicate: Option<String>,
+    #[serde(default = "default_invariant_severity")]
+    pub severity: Severity,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +136,8 @@ pub struct BeetleConfig {
     #[serde(default)]
     pub json_feeds: Vec<JsonFeedRule>,
     #[serde(default)]
+    pub invariants: Vec<InvariantRule>,
+    #[serde(default)]
     pub plugins: Vec<String>,
     pub librecrawl_json_path: Option<String>,
     #[serde(default)]
@@ -136,6 +174,7 @@ impl Default for BeetleConfig {
             check_static_links: true,
             declarative_facts: Vec::new(),
             json_feeds: Vec::new(),
+            invariants: Vec::new(),
             plugins: Vec::new(),
             librecrawl_json_path: None,
             render_cmd: None,

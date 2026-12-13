@@ -1,7 +1,10 @@
-use beetle_site::baseline::{apply_baseline_diff, load_baseline, save_baseline};
+use beetle_site::baseline::{
+    apply_baseline_diff, compute_baseline_growth, load_baseline, save_baseline,
+};
 use beetle_site::comparability::{compare_facts, compare_facts_with_config, ComparabilityOutcome};
-use beetle_site::config::{BeetleConfig, DeclarativeFactRule, JsonFeedRule};
+use beetle_site::config::{BeetleConfig, DeclarativeFactRule, InvariantRule, JsonFeedRule};
 use beetle_site::derive_origin_from_url;
+use beetle_site::diff::run_beetle_diff;
 use beetle_site::ingest::{
     assert_safe_url, render_with_external_cmd, resolve_and_validate_url, split_command_args,
     RobotsRules,
@@ -445,7 +448,7 @@ fn tier2_mcp_stdio_protocol_tools_list_and_call() {
 
     let list = handle_mcp_request(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3);
+    assert_eq!(tools.len(), 4);
 
     let call = handle_mcp_request(&serde_json::json!({
         "jsonrpc": "2.0",
@@ -836,4 +839,241 @@ fn tier2_thin_content_heuristic_catches_sparse_shell_and_skips_rich_page() {
     let res = run_beetle("fast", &cfg, &[]).unwrap();
     assert!(res.report.findings.iter().any(|f| f.rule_id == "thin_content_page" && f.affected_routes.contains(&"/sparse".to_string())));
     assert!(!res.report.findings.iter().any(|f| f.rule_id == "thin_content_page" && f.affected_routes.contains(&"/rich".to_string())));
+}
+
+#[test]
+fn tier2_differential_sitegraph_oracle_dir_snapshot_and_mcp_diff() {
+    let tmp = tempdir().unwrap();
+    let v1 = tmp.path().join("v1");
+    let v2 = tmp.path().join("v2");
+    fs::create_dir_all(v1.join("pricing")).unwrap();
+    fs::create_dir_all(v1.join("about")).unwrap();
+    fs::create_dir_all(v2.join("pricing")).unwrap();
+
+    // v1 (reference): / , /pricing ($99), /about
+    fs::write(
+        v1.join("index.html"),
+        r#"<!doctype html><html><head><title>Home</title><link rel="canonical" href="https://acme.test/"></head><body><main><h1>Acme Home</h1><a href="/pricing">Pricing</a><a href="/about">About</a></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        v1.join("pricing/index.html"),
+        r#"<!doctype html><html><head><title>Pricing</title><link rel="canonical" href="https://acme.test/pricing"><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","@id":"https://acme.test/#pro","name":"Pro Plan","offers":{"@type":"Offer","price":99,"priceCurrency":"USD"}}</script></head><body><main><h1>Pro Plan</h1></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        v1.join("about/index.html"),
+        r#"<!doctype html><html><head><title>About</title></head><body><main><h1>About Acme</h1></main></body></html>"#,
+    ).unwrap();
+
+    // v2 (candidate):
+    // - /about DROPPED
+    // - / flipped to noindex + lost <h1> + canonical changed
+    // - /pricing Pro Plan price mutated 99 -> 0 (P0!)
+    fs::write(
+        v2.join("index.html"),
+        r#"<!doctype html><html><head><title>Home</title><meta name="robots" content="noindex"><link rel="canonical" href="https://acme.test/home-v2"></head><body><main><p>No heading</p><a href="/pricing">Pricing</a></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        v2.join("pricing/index.html"),
+        r#"<!doctype html><html><head><title>Pricing</title><link rel="canonical" href="https://acme.test/pricing"><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","@id":"https://acme.test/#pro","name":"Pro Plan","offers":{"@type":"Offer","price":0,"priceCurrency":"USD"}}</script></head><body><main><h1>Pro Plan</h1></main></body></html>"#,
+    ).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.base_url = "https://acme.test".to_string();
+    cfg.baseline_path = None;
+
+    // 1. Direct dir-vs-dir differential oracle
+    let diff_dir = run_beetle_diff(
+        &v1.to_string_lossy(),
+        &v2.to_string_lossy(),
+        &cfg,
+        &beetle_site::LiveOptions::default(),
+    )
+    .unwrap();
+    assert!(!diff_dir.report.passed);
+    assert_eq!(diff_dir.summary.dropped_routes, vec!["/about".to_string()]);
+    assert_eq!(diff_dir.summary.mutated_facts, 1);
+
+    let rules: BTreeSet<&str> = diff_dir.report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(rules.contains("diff_dropped_route"));
+    assert!(rules.contains("diff_noindex_added"));
+    assert!(rules.contains("diff_canonical_changed"));
+    assert!(rules.contains("diff_heading_or_title_lost"));
+    assert!(rules.contains("diff_fact_value_mutated"));
+
+    // 2. Saved sitegraph.json snapshot vs candidate dir
+    cfg.dir = Some(v1.to_string_lossy().to_string());
+    let v1_run = run_beetle("fast", &cfg, &[]).unwrap();
+    let snap_path = tmp.path().join("sitegraph.json");
+    fs::write(&snap_path, serde_json::to_string_pretty(&v1_run.graph).unwrap()).unwrap();
+
+    let diff_snap = run_beetle_diff(
+        &snap_path.to_string_lossy(),
+        &v2.to_string_lossy(),
+        &cfg,
+        &beetle_site::LiveOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(diff_snap.summary.dropped_routes, vec!["/about".to_string()]);
+    assert_eq!(diff_snap.summary.mutated_facts, 1);
+
+    // 3. MCP beetle_diff tool
+    let mcp_resp = handle_mcp_request(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "tools/call",
+        "params": {
+            "name": "beetle_diff",
+            "arguments": {
+                "reference": snap_path.to_string_lossy(),
+                "candidate": v2.to_string_lossy()
+            }
+        }
+    }))
+    .unwrap();
+    let text = mcp_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("diff_dropped_route"));
+    assert!(text.contains("diff_fact_value_mutated"));
+}
+
+#[test]
+fn tier2_declarative_site_invariants_and_non_suppressible_guard() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("products/a")).unwrap();
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html><head><title>Store</title><meta name="robots" content="noindex"></head><body><main><h1>Store</h1></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("products/a/index.html"),
+        r#"<!doctype html><html><head><title>Item A</title><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","@id":"https://s.test/#a","name":"Item A","offers":{"@type":"Offer","price":0,"priceCurrency":"USD"}}</script></head><body><main><h1>Item A</h1></main></body></html>"#,
+    ).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://s.test".to_string();
+    cfg.baseline_path = Some(tmp.path().join("beetle-baseline.json").to_string_lossy().to_string());
+    cfg.invariants = vec![
+        InvariantRule {
+            name: "min-products".to_string(),
+            kind: "min_routes".to_string(),
+            route_prefix: Some("/products/".to_string()),
+            route: None,
+            min: Some(5),
+            max: None,
+            schema_type: None,
+            entity_type: None,
+            predicate: None,
+            severity: beetle_site::ir::Severity::P0,
+        },
+        InvariantRule {
+            name: "must-have-pricing".to_string(),
+            kind: "require_route".to_string(),
+            route_prefix: None,
+            route: Some("/pricing".to_string()),
+            min: None,
+            max: None,
+            schema_type: None,
+            entity_type: None,
+            predicate: None,
+            severity: beetle_site::ir::Severity::P0,
+        },
+        InvariantRule {
+            name: "no-zero-prices".to_string(),
+            kind: "forbid_zero_values".to_string(),
+            route_prefix: None,
+            route: None,
+            min: None,
+            max: None,
+            schema_type: None,
+            entity_type: Some("product".to_string()),
+            predicate: Some("price".to_string()),
+            severity: beetle_site::ir::Severity::P0,
+        },
+        InvariantRule {
+            name: "home-indexable".to_string(),
+            kind: "forbid_noindex_on".to_string(),
+            route_prefix: None,
+            route: Some("/".to_string()),
+            min: None,
+            max: None,
+            schema_type: None,
+            entity_type: None,
+            predicate: None,
+            severity: beetle_site::ir::Severity::P0,
+        },
+    ];
+
+    let r1 = run_beetle("fast", &cfg, &[]).unwrap();
+    let rules: BTreeSet<&str> = r1.report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(rules.contains("invariant_min_routes"));
+    assert!(rules.contains("invariant_require_route"));
+    assert!(rules.contains("invariant_forbid_zero_value"));
+    assert!(rules.contains("invariant_forbid_noindex"));
+    assert!(!r1.report.passed);
+
+    // Anti-cheating guard: save baseline, manually mark all invariant entries as suppressed=true,
+    // AND add them to gate.ignore_rules — Beetle must STILL fail and refuse suppression!
+    let bp = tmp.path().join("beetle-baseline.json");
+    let growth = compute_baseline_growth(&r1.report.findings, None);
+    assert!(growth.added_entries >= 4);
+    let mut saved = save_baseline(&bp, &r1.report.findings, None).unwrap();
+    for entry in saved.entries.values_mut() {
+        entry.suppressed = true;
+    }
+    fs::write(&bp, serde_json::to_string_pretty(&saved).unwrap()).unwrap();
+
+    cfg.gate.ignore_rules.push("invariant_forbid_zero_value".to_string());
+    let r2 = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(!r2.report.passed);
+    assert!(r2
+        .report
+        .failure_reasons
+        .iter()
+        .any(|m| m.contains("Anti-cheating guard")));
+}
+
+#[test]
+fn tier2_mechanical_vs_judgment_split_and_mechanical_only_gate() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("sparse")).unwrap();
+    // Clean homepage + a sparse shell page that triggers Heuristic `thin_content_page` (P1)
+    // but zero Deterministic P0/P1 failures.
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Clean Home Page Title</title><meta name="description" content="A clean well-structured homepage for testing mechanical vs judgment split."><meta property="og:title" content="Clean Home"><meta property="og:image" content="https://m.test/og.png"></head><body><main><h1>Clean Home</h1><p>This homepage has plenty of real prose so it is not flagged as thin content and links cleanly to the sparse route below for verification.</p><a href="/sparse">Sparse</a></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("sparse/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Sparse Page</title><meta name="description" content="Sparse page description for test."><meta property="og:title" content="Sparse"><meta property="og:image" content="https://m.test/og.png"></head><body><main><h1>Loading...</h1><div><div><div><span></span><span></span><span></span></div></div></div><section><article><div><div><div></div></div></div></article></section><a href="/">Home</a></main></body></html>"#,
+    ).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://m.test".to_string();
+    cfg.baseline_path = None;
+    cfg.gate.fail_on = vec![
+        beetle_site::ir::Severity::P0,
+        beetle_site::ir::Severity::P1,
+        beetle_site::ir::Severity::P2,
+    ];
+    cfg.gate.mechanical_only = false;
+
+    // Without mechanical_only: P2 heuristic thin_content_page fails the gate
+    let r_strict = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(!r_strict.report.passed);
+    let md = format_markdown(&r_strict.report);
+    assert!(md.contains("Verification Split:"));
+    assert!(md.contains("Judgment & Heuristic Warnings — Human Review"));
+
+    let manifest = format_agent_manifest(&r_strict.report);
+    assert!(manifest.contains("\"judgment_count\""));
+    assert!(manifest.contains("\"detection_method\""));
+
+    // With mechanical_only = true: heuristic P1 warning is still reported, but gate PASSES!
+    cfg.gate.mechanical_only = true;
+    let r_mech = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(r_mech.report.passed);
+    assert!(*r_mech.report.counts_by_method.get("heuristic").unwrap_or(&0) >= 1);
 }

@@ -58,7 +58,13 @@ beetle gate ./public --base-url https://example.com
 beetle visual ./public --base-url https://example.com --screenshots ./beetle-shots
 beetle visual --url http://localhost:3000 --allow-localhost
 
-# Output formats: Markdown (default), compact AI-agent manifest, GitHub SARIF, JUnit XML, or JSON
+# Differential SiteGraph Oracle: compare any two targets (snapshot JSON, build dir, or live URL)
+beetle graph ./public --out sitegraph.json
+beetle diff sitegraph.json ./public-new --fail-on-diff
+beetle diff https://prod.example.com ./dist --fail-on-diff
+
+# Output formats: Markdown (Mechanical vs. Judgment split), AI-agent manifest, SARIF, JUnit XML, or JSON
+beetle gate ./public --mechanical-only
 beetle gate ./public --agent
 beetle gate ./public --sarif > beetle.sarif
 beetle gate ./public --junit > beetle-junit.xml
@@ -68,16 +74,17 @@ beetle graph ./public --entity product:pro-plan
 # Bounded live HTTP crawl (SSRF-hardened)
 beetle live --url https://example.com --crawl --max-depth 2
 
-# Offline stdio MCP server (for Claude Code, Cursor, Windsurf, Antigravity)
+# Offline stdio MCP server (beetle_gate, beetle_explain, beetle_graph, beetle_diff)
 beetle mcp
 ```
 
-## Extensibility (`beetle.toml`)
+## Extensibility & Invariants (`beetle.toml`)
 
-1. **Declarative Facts (Zero Code):** Define CSS selectors, path regexes, units, and scopes directly in `beetle.toml` (`[[declarative_facts]]`).
-2. **Universal Plugins:** Plug in custom extractors or checkers in any language (Node, Python, Go, Bash) via stdin/stdout JSON (`plugins = ["node .beetle/plugin.mjs"]`).
-3. **Client-Rendered SPA Hook:** Use `--render-cmd` with [examples/custom-plugin/render-spa.mjs](./examples/custom-plugin/render-spa.mjs) for JS-hydrated live crawls.
-4. **External Crawl Ingestion:** Ingest live crawl exports such as LibreCrawl JSON (`beetle live --url ... --librecrawl-json crawl.json`).
+1. **Site-Level Property Invariants (`[[invariants]]`):** Enforce non-suppressible site-wide contracts (`min_routes`, `max_routes`, `require_route`, `forbid_zero_values`, `require_schema`, `forbid_noindex_on`, `min_entities`) and anti-cheating baseline guards (`non_suppressible_rules`, `max_baseline_growth`).
+2. **Declarative Facts (Zero Code):** Define CSS selectors, path regexes, units, and scopes directly in `beetle.toml` (`[[declarative_facts]]`).
+3. **Universal Plugins:** Plug in custom extractors or checkers in any language (Node, Python, Go, Bash) via stdin/stdout JSON (`plugins = ["node .beetle/plugin.mjs"]`).
+4. **Client-Rendered SPA Hook:** Use `--render-cmd` with [examples/custom-plugin/render-spa.mjs](./examples/custom-plugin/render-spa.mjs) for JS-hydrated live crawls.
+5. **External Crawl Ingestion:** Ingest live crawl exports such as LibreCrawl JSON (`beetle live --url ... --librecrawl-json crawl.json`).
 
 ## Documentation
 

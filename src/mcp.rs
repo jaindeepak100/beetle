@@ -1,4 +1,5 @@
 use crate::config::BeetleConfig;
+use crate::diff::run_beetle_diff;
 use crate::reporters::format_agent_manifest_with_source_map;
 use crate::{derive_origin_from_url, run_beetle, run_beetle_with_live, LiveOptions, RunResult};
 use serde_json::{json, Value};
@@ -140,7 +141,7 @@ pub fn handle_mcp_request_with_cache(req: &Value, cache: &mut McpSessionCache) -
                 },
                 "serverInfo": {
                     "name": "beetle",
-                    "version": "0.2.1"
+                    "version": crate::BEETLE_VERSION
                 }
             }
         })),
@@ -202,6 +203,22 @@ pub fn handle_mcp_request_with_cache(req: &Value, cache: &mut McpSessionCache) -
                                 "config": { "type": "string", "description": "Optional path to beetle.toml" },
                                 "refresh": { "type": "boolean", "description": "Force fresh scan instead of cached result" }
                             }
+                        }
+                    },
+                    {
+                        "name": "beetle_diff",
+                        "description": "Differential SiteGraph oracle: compare any two targets (saved sitegraph.json snapshot, static build directory, or live URL) to detect dropped routes, canonical/noindex flips, and mutated entity facts.",
+                        "annotations": read_only_annotations,
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "reference": { "type": "string", "description": "Reference oracle: sitegraph.json snapshot, previous build dir, or live URL" },
+                                "candidate": { "type": "string", "description": "Candidate to verify: new build dir, sitegraph.json snapshot, or preview URL" },
+                                "config": { "type": "string", "description": "Optional path to beetle.toml" },
+                                "allow_localhost": { "type": "boolean", "description": "Allow localhost/127.0.0.1 URLs" },
+                                "max_depth": { "type": "integer", "description": "Max crawl depth if a target is a live URL (default 2)" }
+                            },
+                            "required": ["reference", "candidate"]
                         }
                     }
                 ]
@@ -286,6 +303,36 @@ fn dispatch_tool(name: &str, args: &Value, cache: &mut McpSessionCache) -> Resul
                 }))
                 .map_err(|e| e.to_string())
             }
+        }
+        "beetle_diff" => {
+            let reference = args
+                .get("reference")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing required argument: reference".to_string())?;
+            let candidate = args
+                .get("candidate")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing required argument: candidate".to_string())?;
+            let config_path = args.get("config").and_then(|v| v.as_str());
+            let mut cfg = BeetleConfig::load(config_path.map(Path::new))?;
+            cfg.plugins.clear();
+            let allow_localhost = args
+                .get("allow_localhost")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            cfg.allow_localhost = allow_localhost;
+            let max_depth = args
+                .get("max_depth")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(2);
+            let opts = LiveOptions {
+                crawl: true,
+                max_depth,
+                screenshots_dir: None,
+            };
+            let diff_res = run_beetle_diff(reference, candidate, &cfg, &opts)?;
+            serde_json::to_string_pretty(&diff_res).map_err(|e| e.to_string())
         }
         _ => Err(format!("Unknown MCP tool: {name}")),
     }

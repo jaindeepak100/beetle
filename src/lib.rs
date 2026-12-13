@@ -2,16 +2,22 @@ pub mod baseline;
 pub mod checks;
 pub mod comparability;
 pub mod config;
+pub mod diff;
 pub mod extract;
 pub mod ingest;
 pub mod ir;
 pub mod mcp;
 pub mod plugins;
 pub mod reporters;
+pub mod rules;
 pub mod visual;
 
+/// Single source of truth for Beetle's version across CLI, MCP, and SARIF reports.
+pub const BEETLE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 use baseline::{
-    apply_baseline_diff, evaluate_gate, load_baseline, sort_findings_deterministically, GateReport,
+    apply_baseline_diff_with_policy, count_findings_by_method, evaluate_gate, is_non_suppressible,
+    load_baseline, sort_findings_deterministically, GateReport,
 };
 use chrono::Utc;
 use config::BeetleConfig;
@@ -322,7 +328,8 @@ pub fn run_beetle_with_live(
 
     let base_path = effective_config.baseline_path.as_deref().map(Path::new);
     let baseline = load_baseline(base_path)?;
-    let mut diffed = apply_baseline_diff(unique, baseline.as_ref());
+    let (mut diffed, guard_reasons) =
+        apply_baseline_diff_with_policy(unique, baseline.as_ref(), &effective_config.gate);
     if !effective_config.gate.ignore_rules.is_empty() {
         let ignored: BTreeSet<&str> = effective_config
             .gate
@@ -331,15 +338,23 @@ pub fn run_beetle_with_live(
             .map(|s| s.as_str())
             .collect();
         for f in &mut diffed {
-            if ignored.contains(f.rule_id.as_str()) && f.status != ir::FindingStatus::Resolved {
+            if ignored.contains(f.rule_id.as_str())
+                && f.status != ir::FindingStatus::Resolved
+                && !is_non_suppressible(&f.rule_id, &effective_config.gate)
+            {
                 f.status = ir::FindingStatus::Suppressed;
             }
         }
     }
     sort_findings_deterministically(&mut diffed);
 
-    let (passed, failure_reasons, counts_by_severity, counts_by_status) =
+    let (mut passed, mut failure_reasons, counts_by_severity, counts_by_status) =
         evaluate_gate(&diffed, &effective_config.gate, baseline.is_some());
+    if !guard_reasons.is_empty() {
+        passed = false;
+        failure_reasons.extend(guard_reasons);
+    }
+    let counts_by_method = count_findings_by_method(&diffed);
 
     let report = GateReport {
         ir_version: IR_VERSION.to_string(),
@@ -356,6 +371,7 @@ pub fn run_beetle_with_live(
         failure_reasons,
         counts_by_severity,
         counts_by_status,
+        counts_by_method,
         findings: diffed,
     };
 

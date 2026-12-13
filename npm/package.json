@@ -1,6 +1,6 @@
 {
   "name": "beetle-site",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Open-source Website Integrity Engine & Static Site QA CLI (native Rust binary): SiteGraph cross-route contradiction detection, native CDP visual auditing, broken link checker, JSON-LD/GSC checks, SARIF/JUnit CI gates & offline MCP server.",
   "author": "Deepak Jain",
   "license": "MIT",

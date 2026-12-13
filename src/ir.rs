@@ -267,6 +267,52 @@ pub fn build_fingerprint(rule_id: &str, subject_key: &str) -> String {
     stable_hash(&format!("{rule_id}::{subject_key}"))
 }
 
+/// Shared IR primitive: returns true if a fact value is numerically zero, empty string, or null.
+pub fn is_zero_like_value(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::Number(n) => n.as_f64().map(|x| x == 0.0).unwrap_or(false),
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim().trim_start_matches(['$', '€', '£', '₹']).trim();
+            trimmed == "0" || trimmed == "0.0" || trimmed == "0.00" || trimmed.is_empty()
+        }
+        serde_json::Value::Null => true,
+        _ => false,
+    }
+}
+
+/// Shared IR primitive: returns true if a robots meta header/directive contains `noindex`.
+pub fn has_noindex(robots: Option<&str>) -> bool {
+    robots
+        .map(|r| r.to_ascii_lowercase().contains("noindex"))
+        .unwrap_or(false)
+}
+
+/// Shared IR primitive: normalize a canonical URL relative to its site's `base_url`
+/// so staging-vs-prod diffs compare canonical paths without origin noise.
+pub fn canonical_path_key(canonical: Option<&str>, base_url: &str) -> Option<String> {
+    let raw = canonical?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(u) = url::Url::parse(raw) {
+        if let Ok(b) = url::Url::parse(base_url) {
+            if u.origin() == b.origin() {
+                let mut p = u.path().to_string();
+                if p.len() > 1 && p.ends_with('/') {
+                    p.pop();
+                }
+                return Some(p);
+            }
+        }
+        return Some(raw.trim_end_matches('/').to_string());
+    }
+    let mut p = raw.to_string();
+    if p.len() > 1 && p.ends_with('/') {
+        p.pop();
+    }
+    Some(p)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn create_finding(
     rule_id: &str,
@@ -319,7 +365,7 @@ pub fn create_finding(
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SiteGraph {
     pub ir_version: String,
     pub base_url: String,
@@ -349,6 +395,31 @@ impl SiteGraph {
             facts_by_entity: BTreeMap::new(),
             routes_by_template: BTreeMap::new(),
         }
+    }
+
+    /// Rebuild transient lookup indexes after deserializing a saved SiteGraph JSON snapshot.
+    pub fn rebuild_indexes(&mut self) {
+        self.facts_by_entity.clear();
+        self.routes_by_template.clear();
+        for (fid, fact) in &self.facts {
+            self.facts_by_entity
+                .entry(fact.entity_id.clone())
+                .or_default()
+                .push(fid.clone());
+        }
+        for (rid, route) in &self.routes {
+            self.routes_by_template
+                .entry(route.template_id.clone())
+                .or_default()
+                .push(rid.clone());
+        }
+    }
+
+    pub fn from_json_str(raw: &str) -> Result<Self, String> {
+        let mut g: Self =
+            serde_json::from_str(raw).map_err(|e| format!("Invalid SiteGraph JSON: {e}"))?;
+        g.rebuild_indexes();
+        Ok(g)
     }
 
     pub fn apply_contributions(&mut self, contributions: Vec<GraphContribution>) {

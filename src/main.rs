@@ -1,5 +1,6 @@
-use beetle_site::baseline::{load_baseline, save_baseline};
+use beetle_site::baseline::{compute_baseline_growth, load_baseline, save_baseline};
 use beetle_site::config::BeetleConfig;
+use beetle_site::diff::run_beetle_diff;
 use beetle_site::mcp::run_mcp_stdio;
 use beetle_site::reporters::{
     format_agent_manifest_with_source_map, format_json, format_junit, format_markdown, format_sarif,
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 #[derive(Parser)]
-#[command(name = "beetle", version = "0.3.0", about = "Open-source Website Integrity Engine (Rust)")]
+#[command(name = "beetle", version = beetle_site::BEETLE_VERSION, about = "Open-source Website Integrity Engine (Rust)")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -32,6 +33,8 @@ enum Commands {
         baseline: Option<String>,
         #[arg(long)]
         max_pages: Option<usize>,
+        #[arg(long)]
+        mechanical_only: bool,
         #[arg(long)]
         json: bool,
         #[arg(long)]
@@ -108,6 +111,8 @@ enum Commands {
         #[arg(long)]
         max_pages: Option<usize>,
         #[arg(long)]
+        mechanical_only: bool,
+        #[arg(long)]
         json: bool,
         #[arg(long)]
         sarif: bool,
@@ -116,7 +121,33 @@ enum Commands {
         #[arg(long)]
         agent: bool,
     },
-    /// Save or update beetle-baseline.json from current scan
+    /// Differential SiteGraph oracle: compare any two targets (sitegraph.json snapshot, build dir, or live URL)
+    Diff {
+        /// Reference oracle: saved sitegraph.json, previous build dir, or live prod URL
+        reference: String,
+        /// Candidate to verify: new build dir, saved sitegraph.json, or preview/staging URL
+        candidate: String,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        allow_localhost: bool,
+        #[arg(long, default_value_t = 2)]
+        max_depth: usize,
+        #[arg(long)]
+        max_pages: Option<usize>,
+        /// Exit non-zero if any differential regression finding is detected
+        #[arg(long)]
+        fail_on_diff: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        sarif: bool,
+        #[arg(long)]
+        junit: bool,
+        #[arg(long)]
+        agent: bool,
+    },
+    /// Save or update beetle-baseline.json from current scan (with anti-cheating growth guard)
     Baseline {
         dir: Option<String>,
         #[arg(long)]
@@ -127,14 +158,20 @@ enum Commands {
         baseline: Option<String>,
         #[arg(long)]
         max_pages: Option<usize>,
+        /// Override gate.max_baseline_growth protection when intentionally re-baselining
+        #[arg(long)]
+        force: bool,
     },
-    /// Inspect serialized SiteGraph IR or a single entity
+    /// Inspect serialized SiteGraph IR, save a snapshot (--out), or inspect a single entity
     Graph {
         dir: Option<String>,
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long)]
         entity: Option<String>,
+        /// Write serialized SiteGraph JSON snapshot to a file (for `beetle diff <snapshot> ./dist`)
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Show full evidence, provenance, and remediation for one finding ID or rule
     Explain {
@@ -220,8 +257,22 @@ fail_on_regression = true
             fs::write(p, template).expect("write beetle.toml");
             println!("Created beetle.toml");
         }
-        Commands::Fast { dir, config, base_url, baseline, max_pages, json, sarif, junit, agent } => {
-            let cfg = load_and_override(config, dir, base_url, baseline, max_pages);
+        Commands::Fast {
+            dir,
+            config,
+            base_url,
+            baseline,
+            max_pages,
+            mechanical_only,
+            json,
+            sarif,
+            junit,
+            agent,
+        } => {
+            let mut cfg = load_and_override(config, dir, base_url, baseline, max_pages);
+            if mechanical_only {
+                cfg.gate.mechanical_only = true;
+            }
             match run_beetle("fast", &cfg, &[]) {
                 Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent),
                 Err(e) => {
@@ -324,8 +375,22 @@ fail_on_regression = true
                 }
             }
         }
-        Commands::Gate { dir, config, base_url, baseline, max_pages, json, sarif, junit, agent } => {
-            let cfg = load_and_override(config, dir, base_url, baseline, max_pages);
+        Commands::Gate {
+            dir,
+            config,
+            base_url,
+            baseline,
+            max_pages,
+            mechanical_only,
+            json,
+            sarif,
+            junit,
+            agent,
+        } => {
+            let mut cfg = load_and_override(config, dir, base_url, baseline, max_pages);
+            if mechanical_only {
+                cfg.gate.mechanical_only = true;
+            }
             match run_beetle("fast", &cfg, &[]) {
                 Ok(res) => {
                     emit_report(&res.report, &cfg, json, sarif, junit, agent);
@@ -339,14 +404,72 @@ fail_on_regression = true
                 }
             }
         }
-        Commands::Baseline { dir, config, base_url, baseline, max_pages } => {
+        Commands::Diff {
+            reference,
+            candidate,
+            config,
+            allow_localhost,
+            max_depth,
+            max_pages,
+            fail_on_diff,
+            json,
+            sarif,
+            junit,
+            agent,
+        } => {
+            let mut cfg = load_and_override(config, None, None, None, max_pages);
+            cfg.allow_localhost = allow_localhost;
+            let opts = LiveOptions {
+                crawl: true,
+                max_depth,
+                screenshots_dir: None,
+            };
+            match run_beetle_diff(&reference, &candidate, &cfg, &opts) {
+                Ok(diff_res) => {
+                    emit_report(&diff_res.report, &cfg, json, sarif, junit, agent);
+                    if !diff_res.report.passed
+                        || (fail_on_diff && !diff_res.report.findings.is_empty())
+                    {
+                        process::exit(2);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Beetle diff error: {e}");
+                    process::exit(1);
+                }
+            }
+        }
+        Commands::Baseline {
+            dir,
+            config,
+            base_url,
+            baseline,
+            max_pages,
+            force,
+        } => {
             let cfg = load_and_override(config, dir, base_url, baseline, max_pages);
             let b_path = cfg.baseline_path.clone().unwrap_or_else(|| "./beetle-baseline.json".to_string());
             match run_beetle("fast", &cfg, &[]) {
                 Ok(res) => {
                     let existing = load_baseline(Some(Path::new(&b_path))).unwrap_or(None);
+                    let growth = compute_baseline_growth(&res.report.findings, existing.as_ref());
+                    if let Some(max_growth) = cfg.gate.max_baseline_growth {
+                        if existing.is_some() && growth.added_entries > max_growth && !force {
+                            eprintln!(
+                                "Anti-cheating baseline guard: refusing to add {} new finding(s) into {b_path} (limit gate.max_baseline_growth = {max_growth}). Fix the regressions or pass --force if intentionally re-baselining.",
+                                growth.added_entries
+                            );
+                            process::exit(2);
+                        }
+                    }
                     match save_baseline(Path::new(&b_path), &res.report.findings, existing.as_ref()) {
-                        Ok(saved) => println!("Saved Beetle baseline ({} entries) to {b_path}", saved.entries.len()),
+                        Ok(saved) => println!(
+                            "Saved Beetle baseline ({} entries; +{} new, -{} resolved, {} suppressed) to {b_path}",
+                            saved.entries.len(),
+                            growth.added_entries,
+                            growth.resolved_entries,
+                            growth.suppressed_entries
+                        ),
                         Err(e) => {
                             eprintln!("Beetle error: {e}");
                             process::exit(1);
@@ -359,16 +482,36 @@ fail_on_regression = true
                 }
             }
         }
-        Commands::Graph { dir, config, entity } => {
+        Commands::Graph { dir, config, entity, out } => {
             let cfg = load_and_override(config, dir, None, None, None);
             match run_beetle("fast", &cfg, &[]) {
                 Ok(res) => {
-                    if let Some(eid) = entity {
+                    let serialized = if let Some(eid) = entity {
                         let ent = res.graph.entities.get(&eid);
                         let facts = res.graph.get_facts_by_entity(&eid);
-                        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "entity": ent, "facts": facts })).unwrap());
+                        serde_json::to_string_pretty(&serde_json::json!({ "entity": ent, "facts": facts })).unwrap()
                     } else {
-                        println!("{}", serde_json::to_string_pretty(&res.graph).unwrap());
+                        serde_json::to_string_pretty(&res.graph).unwrap()
+                    };
+                    if let Some(out_path) = out {
+                        if let Some(parent) = out_path.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                        }
+                        if let Err(e) = fs::write(&out_path, format!("{serialized}\n")) {
+                            eprintln!("Failed writing SiteGraph to {}: {e}", out_path.display());
+                            process::exit(1);
+                        }
+                        println!(
+                            "Saved SiteGraph snapshot ({} routes, {} entities, {} facts) to {}",
+                            res.graph.routes.len(),
+                            res.graph.entities.len(),
+                            res.graph.facts.len(),
+                            out_path.display()
+                        );
+                    } else {
+                        println!("{serialized}");
                     }
                 }
                 Err(e) => {

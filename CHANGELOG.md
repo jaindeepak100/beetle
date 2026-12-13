@@ -3,6 +3,18 @@
 All notable changes to Beetle will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-13
+
+### Added
+- **Unified Differential SiteGraph Oracle (`beetle diff <reference> <candidate>` & `beetle_diff` MCP tool):** Compare any two targets — saved `sitegraph.json` snapshots (`beetle graph ./dist --out sitegraph.json`), local build directories (`./dist`), or live production/preview URLs (`https://prod.example.com`) — to catch dropped routes, accidental `noindex` flips, canonical regressions, lost headings/titles, dropped entities, and mutated entity facts (escalated to P0 if a value drops to `0`).
+- **Declarative Site-Level Property Invariants (`[[invariants]]` in `beetle.toml`):** Enforce deterministic site-wide contracts (`min_routes`, `max_routes`, `require_route`, `forbid_zero_values`, `require_schema`, `forbid_noindex_on`, `min_entities`).
+- **Mechanical vs. Judgment Report Split & `--mechanical-only` Gate:** Markdown reports and `--agent` fix manifests separate deterministic CI blockers from heuristic/judgment review warnings; `gate.mechanical_only = true` (or `--mechanical-only`) ensures only deterministic checks fail CI.
+- **Anti-Cheating Baseline Guard:** All `invariant_*` rules and configured `gate.non_suppressible_rules` cannot be silenced via `beetle-baseline.json` or `gate.ignore_rules`; `beetle baseline` enforces `gate.max_baseline_growth` (unless `--force` is passed) and prints `+new / -resolved / suppressed` churn.
+
+### Refactored (Internal Primitives)
+- Unified `RuleCatalog` (`src/rules.rs`) as single source of truth for rule categories, business impact, detection methods, and non-suppressibility.
+- Introduced `AuditContext` + `Checker` trait (`src/checks/mod.rs`), deduplicated IR helpers (`is_zero_like_value`, `has_noindex`, `canonical_path_key` in `src/ir.rs`), and unified `BEETLE_VERSION = env!("CARGO_PKG_VERSION")` across CLI, MCP, and SARIF.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

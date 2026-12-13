@@ -1,5 +1,5 @@
 use crate::config::GatePolicy;
-use crate::ir::{Finding, FindingStatus, Severity, IR_VERSION};
+use crate::ir::{DetectionMethod, Finding, FindingStatus, Severity, IR_VERSION};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,14 @@ pub struct BaselineFile {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct BaselineGrowthSummary {
+    pub added_entries: usize,
+    pub resolved_entries: usize,
+    pub suppressed_entries: usize,
+    pub total_active: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct GateReport {
     pub ir_version: String,
     pub base_url: String,
@@ -51,7 +59,79 @@ pub struct GateReport {
     pub failure_reasons: Vec<String>,
     pub counts_by_severity: BTreeMap<Severity, usize>,
     pub counts_by_status: BTreeMap<FindingStatus, usize>,
+    pub counts_by_method: BTreeMap<String, usize>,
     pub findings: Vec<Finding>,
+}
+
+/// Anti-cheating guard: returns true if a rule cannot be silenced by `beetle-baseline.json`
+/// or `gate.ignore_rules`. Reads from the unified `RuleCatalog` plus user `non_suppressible_rules`.
+pub fn is_non_suppressible(rule_id: &str, policy: &GatePolicy) -> bool {
+    crate::rules::rule_spec(rule_id).always_non_suppressible
+        || policy
+            .non_suppressible_rules
+            .iter()
+            .any(|r| r == rule_id)
+}
+
+/// Compute how many new entries a baseline save would add vs an existing baseline.
+pub fn compute_baseline_growth(
+    findings: &[Finding],
+    existing: Option<&BaselineFile>,
+) -> BaselineGrowthSummary {
+    let active: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status != FindingStatus::Resolved)
+        .collect();
+    let active_fps: BTreeSet<&str> = active.iter().map(|f| f.fingerprint.as_str()).collect();
+
+    let mut added_entries = 0usize;
+    let mut resolved_entries = 0usize;
+    let mut suppressed_entries = 0usize;
+
+    if let Some(ex) = existing {
+        for f in &active {
+            match ex.entries.get(&f.fingerprint) {
+                None => added_entries += 1,
+                Some(prev) if prev.resolved_at.is_some() => added_entries += 1,
+                Some(prev) if prev.suppressed => suppressed_entries += 1,
+                _ => {}
+            }
+        }
+        for (fp, prev) in &ex.entries {
+            if !prev.suppressed && prev.resolved_at.is_none() && !active_fps.contains(fp.as_str()) {
+                resolved_entries += 1;
+            }
+        }
+    } else {
+        added_entries = active.len();
+    }
+
+    BaselineGrowthSummary {
+        added_entries,
+        resolved_entries,
+        suppressed_entries,
+        total_active: active.len(),
+    }
+}
+
+pub fn count_findings_by_method(findings: &[Finding]) -> BTreeMap<String, usize> {
+    let mut map = BTreeMap::from([
+        ("deterministic".to_string(), 0usize),
+        ("heuristic".to_string(), 0usize),
+        ("assisted".to_string(), 0usize),
+    ]);
+    for f in findings {
+        if f.status == FindingStatus::Suppressed || f.status == FindingStatus::Resolved {
+            continue;
+        }
+        let key = match f.detection_method {
+            DetectionMethod::Deterministic => "deterministic",
+            DetectionMethod::Heuristic => "heuristic",
+            DetectionMethod::Assisted => "assisted",
+        };
+        *map.entry(key.to_string()).or_insert(0) += 1;
+    }
+    map
 }
 
 pub fn load_baseline(path: Option<&Path>) -> Result<Option<BaselineFile>, String> {
@@ -131,24 +211,42 @@ pub fn save_baseline(
 }
 
 pub fn apply_baseline_diff(findings: Vec<Finding>, baseline: Option<&BaselineFile>) -> Vec<Finding> {
+    apply_baseline_diff_with_policy(findings, baseline, &GatePolicy::default()).0
+}
+
+/// Apply baseline diff while enforcing `non_suppressible_rules` (anti-cheating guard).
+/// Returns `(diffed_findings, blocked_suppression_reasons)`.
+pub fn apply_baseline_diff_with_policy(
+    findings: Vec<Finding>,
+    baseline: Option<&BaselineFile>,
+    policy: &GatePolicy,
+) -> (Vec<Finding>, Vec<String>) {
+    let mut guard_reasons = Vec::new();
     let Some(base) = baseline else {
-        return findings
+        let out = findings
             .into_iter()
             .map(|mut f| {
                 f.status = FindingStatus::New;
                 f
             })
             .collect();
+        return (out, guard_reasons);
     };
 
     let mut current_fps = BTreeSet::new();
+    let mut blocked_rules = BTreeSet::new();
     let mut out: Vec<Finding> = findings
         .into_iter()
         .map(|mut f| {
             current_fps.insert(f.fingerprint.clone());
             if let Some(prev) = base.entries.get(&f.fingerprint) {
                 if prev.suppressed {
-                    f.status = FindingStatus::Suppressed;
+                    if is_non_suppressible(&f.rule_id, policy) {
+                        blocked_rules.insert(f.rule_id.clone());
+                        f.status = FindingStatus::Persisting;
+                    } else {
+                        f.status = FindingStatus::Suppressed;
+                    }
                 } else if prev.resolved_at.is_some() {
                     f.status = FindingStatus::Reappeared;
                 } else if prev.severity != f.severity || prev.affected_routes != f.affected_routes {
@@ -162,6 +260,12 @@ pub fn apply_baseline_diff(findings: Vec<Finding>, baseline: Option<&BaselineFil
             f
         })
         .collect();
+
+    for rule_id in blocked_rules {
+        guard_reasons.push(format!(
+            "Anti-cheating guard: baseline tried to suppress non-suppressible rule `{rule_id}`"
+        ));
+    }
 
     // Emit Resolved entries for previously-active baseline findings that are now fixed
     for (fp, prev) in &base.entries {
@@ -186,7 +290,7 @@ pub fn apply_baseline_diff(findings: Vec<Finding>, baseline: Option<&BaselineFil
         }
     }
 
-    out
+    (out, guard_reasons)
 }
 
 pub fn sort_findings_deterministically(findings: &mut [Finding]) {
@@ -225,11 +329,22 @@ pub fn evaluate_gate(
     ]);
 
     let mut active = Vec::new();
+    let mut blocked_ignores = BTreeSet::new();
     for f in findings {
         *by_status.entry(f.status).or_insert(0) += 1;
+        let ignored_and_allowed = if ignore.contains(f.rule_id.as_str()) {
+            if is_non_suppressible(&f.rule_id, policy) {
+                blocked_ignores.insert(f.rule_id.clone());
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        };
         if f.status != FindingStatus::Suppressed
             && f.status != FindingStatus::Resolved
-            && !ignore.contains(f.rule_id.as_str())
+            && !ignored_and_allowed
         {
             *by_sev.entry(f.severity).or_insert(0) += 1;
             active.push(f);
@@ -237,16 +352,38 @@ pub fn evaluate_gate(
     }
 
     let mut reasons = Vec::new();
+    for rule_id in blocked_ignores {
+        reasons.push(format!(
+            "Anti-cheating guard: `gate.ignore_rules` attempted to silence non-suppressible rule `{rule_id}`"
+        ));
+    }
+
+    // When `gate.mechanical_only` is enabled, only deterministic findings fail the CI gate
+    let gate_eligible: Vec<&&Finding> = if policy.mechanical_only {
+        active
+            .iter()
+            .filter(|f| f.detection_method == DetectionMethod::Deterministic)
+            .collect()
+    } else {
+        active.iter().collect()
+    };
+
     for sev in &policy.fail_on {
-        let count = *by_sev.get(sev).unwrap_or(&0);
+        let count = gate_eligible.iter().filter(|f| f.severity == *sev).count();
         if count > 0 {
-            reasons.push(format!("{count} active {sev:?} finding(s) violate gate.fail_on"));
+            let scope_note = if policy.mechanical_only {
+                " mechanical"
+            } else {
+                ""
+            };
+            reasons.push(format!("{count} active{scope_note} {sev:?} finding(s) violate gate.fail_on"));
         }
     }
 
     if has_baseline {
-        let new_findings: Vec<&&Finding> = active
+        let new_findings: Vec<&&Finding> = gate_eligible
             .iter()
+            .copied()
             .filter(|f| f.status == FindingStatus::New || f.status == FindingStatus::Reappeared)
             .collect();
         if policy.fail_on_new_findings && !new_findings.is_empty() {
