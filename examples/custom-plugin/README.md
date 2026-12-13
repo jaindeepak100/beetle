@@ -1,6 +1,10 @@
 # Custom Plugins, Declarative Facts & SPA Renderer Hook
 
-Beetle extends in any language (Node, Python, Go, Bash) without writing Rust.
+## What This Example Means (Real-World Story)
+
+Every website has domain-specific facts that no generic SEO tool understands — SaaS SLA percentages, e-commerce stock counts, sports stats, or regional compliance copy.
+
+**This example shows how to teach Beetle your own business rules without writing a single line of Rust:** declare CSS selectors in `beetle.toml`, pipe custom checks in Node/Python/Go/Bash over stdin/stdout JSON, or attach a JS renderer for client-rendered SPAs.
 
 ## Files in This Folder
 

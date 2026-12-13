@@ -1,6 +1,12 @@
 # Demo Site — Cross-Route Contradictions & Scoped Comparability
 
-This 4-page static storefront demonstrates Beetle's core **SiteGraph + Fact Comparability Engine** in `~5ms` with **zero configuration**.
+## What This Example Means (Real-World Story)
+
+Imagine your team lowers your US Pro Plan from **$249** to **$199** on `/pricing`, forgets to update the old **$249** on `/compare`, and also sells a **$229** plan in Canada (`/ca/pricing`).
+
+- Every page returns **HTTP 200**, has valid HTML, and passes Lighthouse — so traditional QA tools say **"All Green."**
+- Meanwhile, real buyers see two conflicting US prices, Google Search Console rejects your Launch Event rich snippet because `startDate` is missing, and a naive script would falsely panic over Canada's `$229` price.
+- **Beetle catches the real US contradiction (`$249` vs `$199`), flags the broken link and GSC error, and leaves Canada's `$229` alone because its `areaServed: "CA"` scope is different** — all in `~5ms` with zero config.
 
 ## What's Planted in This Example
 

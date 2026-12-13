@@ -1,6 +1,10 @@
 # `/llms.txt` Parity & HTML ↔ JSON API Drift
 
-This example demonstrates Beetle's **cross-artifact consistency engine** — catching when your rendered HTML disagrees with your public JSON feed or when your `/llms.txt` manifest sends AI crawlers to dead or `noindex` pages.
+## What This Example Means (Real-World Story)
+
+Modern websites don't just serve HTML to humans — they serve JSON feeds to apps and `/llms.txt` to AI assistants (ChatGPT, Claude, Perplexity).
+
+In this example, your team updated `/pricing` to **$99/mo**, forgot to regenerate `data/pricing.json` (which still says **$129/mo**), and left a deleted guide (`/docs/missing-guide`) plus an internal `noindex` beta page (`/secret-beta`) inside `/llms.txt`. Normal link checkers never compare HTML against JSON files or audit `/llms.txt` — **Beetle catches all three before AI answer engines cite stale prices or dead links.**
 
 ## What's Planted in This Example
 

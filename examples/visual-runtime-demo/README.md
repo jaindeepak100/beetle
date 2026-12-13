@@ -1,6 +1,14 @@
 # Visual & Runtime Demo — Zero-Dependency Pure-Rust CDP (`beetle visual`)
 
-This 3-page SaaS site demonstrates Beetle v0.3.0's **native pure-Rust Chrome DevTools Protocol engine** — zero Node.js, zero Playwright, zero `node_modules`.
+## What This Example Means (Real-World Story)
+
+Your build passes and every route returns HTTP 200 — yet when a real visitor opens the site in Chrome:
+1. Clicking **"Start Free Trial"** does literally nothing (someone forgot to wire the click handler).
+2. The hero architecture diagram renders as a broken image icon (`naturalWidth === 0`).
+3. On a phone (`375px` wide), a hardcoded `680px` comparison box breaks the layout and forces horizontal scrolling.
+4. On `/pricing`, a stray CSS rule turned the main `<h1>` into giant red Georgia serif while the rest of the site uses dark `system-ui`.
+
+**This example proves Beetle catches all four real-browser failures directly from its single Rust binary (`beetle visual`) — without installing Node.js or Playwright** — while leaving working buttons alone.
 
 ## What's Planted in This Example
 

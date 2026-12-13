@@ -1,6 +1,10 @@
 # Coding-Agent MCP Loop (`beetle mcp`)
 
-Connect Beetle's **zero-cost, offline stdio MCP server** to Claude Code, Cursor, Windsurf, or Antigravity:
+## What This Example Means (Real-World Story)
+
+Instead of manually running crawlers, reading 500-line error logs, and pasting snippets into your AI coding assistant, **`beetle mcp` turns Beetle into a local, zero-cost tool your coding agent calls directly.**
+
+Your agent runs `beetle_gate`, inspects the root-cause template with `beetle_explain`, edits the source file, rebuilds, and re-runs `beetle_gate` to prove the bug is actually gone — completely offline, with zero cloud credits.
 
 ## 1. Register the MCP Server
 

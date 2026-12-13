@@ -1,6 +1,6 @@
 # Beetle Examples
 
-Each folder below is a **self-contained, runnable test scenario** with its own `README.md` explaining the exact planted bugs, copy-paste command, and expected output.
+Each folder below demonstrates a **real website failure mode that traditional QA tools miss** — along with a plain-English explanation of what it means, the exact command to run it, and what Beetle catches.
 
 ---
 
