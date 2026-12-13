@@ -358,8 +358,8 @@ impl MinimalWsClient {
             }
             if opcode == 0x09 {
                 // Ping -> Pong
-                let mut pong = vec![0x8A, 0x80, 0, 0, 0, 0];
-                let _ = self.stream.write_all(&mut pong);
+                let pong = [0x8A, 0x80, 0, 0, 0, 0];
+                let _ = self.stream.write_all(&pong);
                 continue;
             }
             if opcode == 0x01 || opcode == 0x00 {
@@ -428,15 +428,13 @@ impl CdpClient {
         let stderr = child.stderr.take().ok_or("No stderr from Chrome")?;
         let reader = BufReader::new(stderr);
         let mut debug_port: Option<u16> = None;
-        for line in reader.lines().take(60) {
-            if let Ok(l) = line {
-                if let Some(idx) = l.find("ws://127.0.0.1:") {
-                    let rest = &l[idx + "ws://127.0.0.1:".len()..];
-                    if let Some(slash) = rest.find('/') {
-                        if let Ok(p) = rest[..slash].parse::<u16>() {
-                            debug_port = Some(p);
-                            break;
-                        }
+        for l in reader.lines().take(60).flatten() {
+            if let Some(idx) = l.find("ws://127.0.0.1:") {
+                let rest = &l[idx + "ws://127.0.0.1:".len()..];
+                if let Some(slash) = rest.find('/') {
+                    if let Ok(p) = rest[..slash].parse::<u16>() {
+                        debug_port = Some(p);
+                        break;
                     }
                 }
             }
@@ -694,6 +692,7 @@ fn template_key_for(route_path: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visual_finding(
     rule_id: &str,
     severity: Severity,

@@ -287,7 +287,7 @@ pub fn run_beetle_with_live(
 
     // Native pure-Rust CDP visual & runtime audit when mode == "visual" (zero Node.js / Playwright!)
     if mode == "visual" && effective_config.plugins.is_empty() {
-        let max_visual_routes = effective_config.max_pages.min(12).max(1);
+        let max_visual_routes = effective_config.max_pages.clamp(1, 12);
         match visual::run_native_visual_audit(
             static_root_buf.as_deref(),
             live_urls,

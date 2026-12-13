@@ -474,6 +474,7 @@ pub fn is_blocked_ip(ip: IpAddr, allow_localhost: bool) -> bool {
                 || v4.is_broadcast()
                 || v4.is_multicast()
                 || v4.is_unspecified()
+                || a == 0
                 || (a == 100 && (64..=127).contains(&b))
                 || a >= 224
         }
