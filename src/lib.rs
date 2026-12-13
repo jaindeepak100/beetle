@@ -45,6 +45,8 @@ pub struct LiveOptions {
     pub crawl: bool,
     pub max_depth: usize,
     pub screenshots_dir: Option<std::path::PathBuf>,
+    /// Skip built-in native Rust CDP visual audit only when the caller overrides it with `--visual-cmd`.
+    pub skip_native_visual: bool,
 }
 
 /// Derive a clean origin URL (`scheme://host[:port]`) from a seed URL when `--base-url` wasn't overridden.
@@ -286,7 +288,8 @@ pub fn run_beetle_with_live(
     }
 
     // Native pure-Rust CDP visual & runtime audit when mode == "visual" (zero Node.js / Playwright!)
-    if mode == "visual" && effective_config.plugins.is_empty() {
+    // Runs even when domain `plugins = [...]` are configured in beetle.toml, unless `--visual-cmd` overrides it.
+    if mode == "visual" && !live_opts.skip_native_visual {
         let max_visual_routes = effective_config.max_pages.clamp(1, 12);
         match visual::run_native_visual_audit(
             static_root_buf.as_deref(),

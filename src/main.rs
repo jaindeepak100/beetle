@@ -313,7 +313,7 @@ fail_on_regression = true
             if let Some(lc) = librecrawl_json {
                 cfg.librecrawl_json_path = Some(lc);
             }
-            let opts = LiveOptions { crawl, max_depth, screenshots_dir: None };
+            let opts = LiveOptions { crawl, max_depth, screenshots_dir: None, skip_native_visual: false };
             match run_beetle_with_live("live", &cfg, &urls, &opts) {
                 Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent),
                 Err(e) => {
@@ -351,6 +351,7 @@ fail_on_regression = true
             });
             let mut cfg = load_and_override(config, dir, effective_base, None, max_routes);
             cfg.allow_localhost = allow_localhost;
+            let skip_native_visual = visual_cmd.is_some();
             if let Some(vc) = visual_cmd {
                 if !cfg.plugins.contains(&vc) {
                     cfg.plugins.push(vc);
@@ -360,6 +361,7 @@ fail_on_regression = true
                 crawl: false,
                 max_depth: 1,
                 screenshots_dir: screenshots,
+                skip_native_visual,
             };
             let res = run_beetle_with_live("visual", &cfg, &urls, &opts);
             match res {
@@ -423,6 +425,7 @@ fail_on_regression = true
                 crawl: true,
                 max_depth,
                 screenshots_dir: None,
+                skip_native_visual: false,
             };
             match run_beetle_diff(&reference, &candidate, &cfg, &opts) {
                 Ok(diff_res) => {

@@ -95,7 +95,17 @@ impl McpSessionCache {
                         || u.contains("://[::1]")
                 });
                 cfg.allow_localhost = allow_localhost_arg.unwrap_or(is_local);
-                run_beetle_with_live("live", &cfg, &urls, &LiveOptions { crawl, max_depth, screenshots_dir: None })?
+                run_beetle_with_live(
+                    "live",
+                    &cfg,
+                    &urls,
+                    &LiveOptions {
+                        crawl,
+                        max_depth,
+                        screenshots_dir: None,
+                        skip_native_visual: false,
+                    },
+                )?
             } else {
                 run_beetle("fast", &cfg, &[])?
             };
@@ -330,6 +340,7 @@ fn dispatch_tool(name: &str, args: &Value, cache: &mut McpSessionCache) -> Resul
                 crawl: true,
                 max_depth,
                 screenshots_dir: None,
+                skip_native_visual: false,
             };
             let diff_res = run_beetle_diff(reference, candidate, &cfg, &opts)?;
             serde_json::to_string_pretty(&diff_res).map_err(|e| e.to_string())
