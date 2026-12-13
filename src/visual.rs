@@ -94,22 +94,42 @@ const RESPONSIVE_AUDIT_JS: &str = r#"
       }
     }
   }
+  function visibleClippedRect(el) {
+    let r = el.getBoundingClientRect();
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    let p = el.parentElement;
+    while (p && p !== document.documentElement) {
+      const pcs = getComputedStyle(p);
+      if (/(hidden|auto|scroll|clip)/.test(pcs.overflowX + ' ' + pcs.overflowY)) {
+        const pr = p.getBoundingClientRect();
+        if (/(hidden|auto|scroll|clip)/.test(pcs.overflowX)) {
+          left = Math.max(left, pr.left);
+          right = Math.min(right, pr.right);
+        }
+        if (/(hidden|auto|scroll|clip)/.test(pcs.overflowY)) {
+          top = Math.max(top, pr.top);
+          bottom = Math.min(bottom, pr.bottom);
+        }
+      }
+      p = p.parentElement;
+    }
+    return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  }
   const overlaps = [];
   const controls = Array.from(document.querySelectorAll("button, a[href], input:not([type='hidden'])"))
-    .filter((el) => {
+    .map((el) => {
       const cs = getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 4 && r.height > 4;
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return null;
+      const r = visibleClippedRect(el);
+      return r.width > 4 && r.height > 4 ? { el, r } : null;
     })
+    .filter(Boolean)
     .slice(0, 120);
   for (let i = 0; i < controls.length; i++) {
-    const a = controls[i];
-    const ra = a.getBoundingClientRect();
+    const { el: a, r: ra } = controls[i];
     for (let j = i + 1; j < controls.length; j++) {
-      const b = controls[j];
+      const { el: b, r: rb } = controls[j];
       if (a.contains(b) || b.contains(a)) continue;
-      const rb = b.getBoundingClientRect();
       const ix = Math.max(0, Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left));
       const iy = Math.max(0, Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top));
       const interArea = ix * iy;
