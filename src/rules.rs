@@ -98,6 +98,27 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
             default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },
+        "runtime_console_error" => RuleSpec {
+            id: "runtime_console_error",
+            category: "Runtime JavaScript & Console Errors",
+            impact: "Uncaught exceptions and console.error calls indicate broken client hydration, failing API fetches, or dead UI code paths.",
+            default_method: DetectionMethod::Deterministic,
+            always_non_suppressible: false,
+        },
+        "placeholder_href_leak" => RuleSpec {
+            id: "placeholder_href_leak",
+            category: "Unfinished Design & LLM Breadcrumbs",
+            impact: "Stubbed links like href=\"#\", empty href=\"\", javascript:void(0), or hardcoded localhost URLs trap visitors on dead CTAs.",
+            default_method: DetectionMethod::Deterministic,
+            always_non_suppressible: false,
+        },
+        "placeholder_content_leak" => RuleSpec {
+            id: "placeholder_content_leak",
+            category: "Unfinished Design & LLM Breadcrumbs",
+            impact: "Leftover Lorem ipsum, TODO/FIXME markers, or dummy contact details make a live site look unfinished and erode trust.",
+            default_method: DetectionMethod::Heuristic,
+            always_non_suppressible: false,
+        },
         "html_duplicate_id" => RuleSpec {
             id: "html_duplicate_id",
             category: "HTML & Markup Quality",

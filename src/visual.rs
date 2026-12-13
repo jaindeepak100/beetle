@@ -389,6 +389,7 @@ struct CdpClient {
     ws: MinimalWsClient,
     next_id: u64,
     failed_assets: Vec<Value>,
+    console_errors: Vec<Value>,
     _chrome: ChromeGuard,
 }
 
@@ -472,11 +473,13 @@ impl CdpClient {
             ws,
             next_id: 1,
             failed_assets: Vec::new(),
+            console_errors: Vec::new(),
             _chrome: ChromeGuard { child, profile_dir },
         };
 
         cdp.send("Page.enable", json!({}))?;
         cdp.send("Network.enable", json!({}))?;
+        cdp.send("Runtime.enable", json!({}))?;
         cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": CLS_INIT_SCRIPT }))?;
         Ok(cdp)
     }
@@ -498,6 +501,39 @@ impl CdpClient {
             let canceled = msg.pointer("/params/canceled").and_then(|v| v.as_bool()).unwrap_or(false);
             if !canceled {
                 self.failed_assets.push(json!({ "url": "(network-failed)", "status": 0, "type": rtype, "error": err }));
+            }
+        } else if method == "Runtime.exceptionThrown" {
+            let text = msg
+                .pointer("/params/exceptionDetails/exception/description")
+                .or_else(|| msg.pointer("/params/exceptionDetails/text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Uncaught JavaScript exception");
+            let snippet: String = text.chars().take(240).collect();
+            self.console_errors.push(json!({ "kind": "exception", "message": snippet }));
+        } else if method == "Runtime.consoleAPICalled" {
+            let level = msg.pointer("/params/type").and_then(|v| v.as_str()).unwrap_or("");
+            if level == "error" {
+                let parts: Vec<String> = msg
+                    .pointer("/params/args")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|a| {
+                                a.get("value")
+                                    .and_then(|v| v.as_str())
+                                    .or_else(|| a.get("description").and_then(|v| v.as_str()))
+                                    .map(String::from)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let joined = parts.join(" ");
+                let snippet: String = if joined.is_empty() {
+                    "console.error()".to_string()
+                } else {
+                    joined.chars().take(240).collect()
+                };
+                self.console_errors.push(json!({ "kind": "console.error", "message": snippet }));
             }
         }
     }
@@ -795,6 +831,7 @@ pub fn run_native_visual_audit(
         let tmpl = template_key_for(&route_path);
         let target_url = format!("{origin}{route_path}");
         cdp.failed_assets.clear();
+        cdp.console_errors.clear();
 
         // 1. Navigate at desktop viewport and wait deterministically for Page.loadEventFired
         let _ = cdp.send(
@@ -803,8 +840,26 @@ pub fn run_native_visual_audit(
         );
         let _ = cdp.navigate_and_wait_load(&target_url, Duration::from_secs(12));
 
-        // 2. Runtime assets, fonts, broken images, computed styles, CLS
+        // 2. Runtime assets, console errors, fonts, broken images, computed styles, CLS
         let rt = cdp.eval_json(RUNTIME_AUDIT_JS, true).unwrap_or(json!({}));
+
+        for cerr in cdp.console_errors.iter().take(10) {
+            let kind = cerr.get("kind").and_then(|v| v.as_str()).unwrap_or("error");
+            let msg = cerr.get("message").and_then(|v| v.as_str()).unwrap_or("Runtime JS error");
+            let short: String = msg.chars().take(100).collect();
+            findings.push(visual_finding(
+                "runtime_console_error",
+                Severity::P0,
+                &format!("{route_path}::console::{short}"),
+                format!("Runtime JS {kind} on {route_path}: {short}"),
+                format!("Browser emitted a runtime {kind} on {route_path}: {msg}"),
+                &route_path,
+                None,
+                Some(cerr.clone()),
+                "Fix the uncaught JavaScript exception or failing client-side code path before shipping.",
+                &tmpl,
+            ));
+        }
 
         for asset in cdp.failed_assets.iter().take(20) {
             let a_url = asset.get("url").and_then(|v| v.as_str()).unwrap_or("");

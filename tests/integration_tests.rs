@@ -1077,3 +1077,52 @@ fn tier2_mechanical_vs_judgment_split_and_mechanical_only_gate() {
     assert!(r_mech.report.passed);
     assert!(*r_mech.report.counts_by_method.get("heuristic").unwrap_or(&0) >= 1);
 }
+
+#[test]
+fn tier2_llm_breadcrumb_detectors_placeholder_href_and_copy() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("clean")).unwrap();
+
+    // Dirty page with classic LLM design breadcrumbs: href="#", javascript:void(0), localhost link, Lorem ipsum, TODO:
+    fs::write(
+        pub_dir.join("index.html"),
+        r##"<!doctype html><html lang="en"><head><title>Landing</title></head><body><main>
+        <h1>Launch Faster</h1>
+        <p>Lorem ipsum dolor sit amet — TODO: replace hero copy before launch. Contact hello@example.com.</p>
+        <a href="#">Learn More</a>
+        <a href="javascript:void(0)">Sign Up</a>
+        <a href="http://localhost:3000/dashboard">Dashboard</a>
+        <a href="/clean">Clean Page</a>
+        </main></body></html>"##,
+    ).unwrap();
+
+    // Clean page with real links & real copy
+    fs::write(
+        pub_dir.join("clean/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Clean</title></head><body><main>
+        <h1>Production Ready</h1>
+        <p>Every link and paragraph on this page is finalized for production users.</p>
+        <a href="/">Home</a>
+        </main></body></html>"#,
+    ).unwrap();
+
+    let cfg = BeetleConfig {
+        dir: Some(pub_dir.to_string_lossy().to_string()),
+        base_url: "https://prod.site".to_string(),
+        baseline_path: None,
+        ..Default::default()
+    };
+
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(res.report.findings.iter().any(|f| {
+        f.rule_id == "placeholder_href_leak" && f.affected_routes.contains(&"/".to_string())
+    }));
+    assert!(res.report.findings.iter().any(|f| {
+        f.rule_id == "placeholder_content_leak" && f.affected_routes.contains(&"/".to_string())
+    }));
+    assert!(!res.report.findings.iter().any(|f| {
+        (f.rule_id == "placeholder_href_leak" || f.rule_id == "placeholder_content_leak")
+            && f.affected_routes.contains(&"/clean".to_string())
+    }));
+}

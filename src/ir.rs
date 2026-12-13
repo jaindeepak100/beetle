@@ -66,6 +66,10 @@ pub struct TextFlags {
     pub label_name_mismatches: Vec<String>,
     pub inline_hex_colors: Vec<String>,
     pub duplicate_html_ids: Vec<String>,
+    #[serde(default)]
+    pub placeholder_hrefs: Vec<String>,
+    #[serde(default)]
+    pub placeholder_content: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

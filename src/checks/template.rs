@@ -115,6 +115,72 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
             ));
         }
 
+        if !f.placeholder_hrefs.is_empty() {
+            findings.push(create_finding(
+                "placeholder_href_leak",
+                Severity::P1,
+                DetectionMethod::Deterministic,
+                &format!("placeholder_href::{}", r.id),
+                format!(
+                    "Stubbed/placeholder link(s) on {}: {}",
+                    r.path,
+                    f.placeholder_hrefs.join(", ")
+                ),
+                format!(
+                    "Route {} contains unfinished placeholder links ({}) such as href=\"#\", empty href, javascript:void(0), or hardcoded localhost URLs.",
+                    r.path,
+                    f.placeholder_hrefs.join(", ")
+                ),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("a[href]".to_string()),
+                    excerpt: Some(f.placeholder_hrefs.join(", ")),
+                    observed_value: Some(serde_json::json!(f.placeholder_hrefs)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Wire each stubbed link to a real destination route or replace non-navigation actions with a <button type=\"button\">.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.placeholder_content.is_empty() {
+            findings.push(create_finding(
+                "placeholder_content_leak",
+                Severity::P1,
+                DetectionMethod::Heuristic,
+                &format!("placeholder_copy::{}", r.id),
+                format!(
+                    "Placeholder copy leaked on {}: {}",
+                    r.path,
+                    f.placeholder_content.join(", ")
+                ),
+                format!(
+                    "Route {} renders unfinished placeholder text ({}) in visible copy.",
+                    r.path,
+                    f.placeholder_content.join(", ")
+                ),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("body".to_string()),
+                    excerpt: Some(f.placeholder_content.join(", ")),
+                    observed_value: Some(serde_json::json!(f.placeholder_content)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Replace Lorem ipsum, TODO/FIXME markers, and dummy contact details with real production copy.".to_string()),
+                "beetle:template",
+            ));
+        }
+
         if !f.template_leaks.is_empty() {
             findings.push(create_finding(
                 "template_artifact_leak",

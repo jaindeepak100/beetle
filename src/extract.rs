@@ -70,6 +70,9 @@ static RE_CURRENCY_SIGN: Lazy<Regex> =
 static RE_GRAMMAR: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\b1\s+(?:items|products|results|reviews|entries|posts)\b").unwrap()
 });
+static RE_PLACEHOLDER_COPY: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:lorem\s+ipsum|dolor\s+sit\s+amet|todo:|fixme:|coming\s+soon|your-domain\.com|your-email@example\.com|hello@example\.com|john\s+doe)\b").unwrap()
+});
 static RE_HEX_COLOR: Lazy<Regex> = Lazy::new(|| Regex::new(r"#[0-9a-fA-F]{6}\b").unwrap());
 static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b\d+\.\d{1,2}\b").unwrap());
 static RE_NUM: Lazy<Regex> = Lazy::new(|| Regex::new(r"-?\d+(?:\.\d+)?").unwrap());
@@ -587,12 +590,34 @@ pub fn extract_page_compiled(
         .filter(|s| !s.is_empty())
         .collect();
 
-    // Outgoing internal links + #fragment anchors
+    // Outgoing internal links + #fragment anchors + LLM placeholder href breadcrumbs
     let mut outgoing_links = BTreeSet::new();
     let mut outgoing_anchors = BTreeSet::new();
+    let mut placeholder_hrefs_set = BTreeSet::new();
+    let base_is_local = config.base_url.contains("://localhost")
+        || config.base_url.contains("://127.0.0.1");
     for el in doc.select(&SEL_A) {
         if let Some(href) = el.value().attr("href") {
             let h = href.trim();
+            let h_lower = h.to_ascii_lowercase();
+            let label = el.text().collect::<String>().trim().to_string();
+            if h.is_empty()
+                || h == "#"
+                || h_lower.starts_with("javascript:void")
+                || h_lower == "javascript:;"
+                || (!base_is_local
+                    && (h_lower.starts_with("http://localhost")
+                        || h_lower.starts_with("https://localhost")
+                        || h_lower.starts_with("http://127.0.0.1")))
+            {
+                let snippet = if label.is_empty() {
+                    format!("href=\"{h}\"")
+                } else {
+                    let short_lbl: String = label.chars().take(28).collect();
+                    format!("href=\"{h}\" ({short_lbl})")
+                };
+                placeholder_hrefs_set.insert(snippet);
+            }
             if h.is_empty()
                 || h.starts_with("mailto:")
                 || h.starts_with("tel:")
@@ -788,6 +813,15 @@ pub fn extract_page_compiled(
     if RE_BROKEN_STYLE.is_match(&no_scripts) {
         template_leaks.push("broken-style-attr".to_string());
     }
+
+    let placeholder_hrefs: Vec<String> = placeholder_hrefs_set.into_iter().take(8).collect();
+    let placeholder_content: Vec<String> = RE_PLACEHOLDER_COPY
+        .find_iter(&visible_text)
+        .map(|m| m.as_str().to_string())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(5)
+        .collect();
 
     // SSR empty states
     let mut ssr_empty_states = Vec::new();
@@ -993,6 +1027,8 @@ pub fn extract_page_compiled(
                 label_name_mismatches: label_name_mismatches.into_iter().take(5).collect(),
                 inline_hex_colors,
                 duplicate_html_ids: dup_ids.into_iter().take(10).collect(),
+                placeholder_hrefs,
+                placeholder_content,
             },
         }],
         ..Default::default()
