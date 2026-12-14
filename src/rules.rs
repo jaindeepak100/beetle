@@ -132,6 +132,9 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
         | "missing_title"
         | "missing_h1"
         | "noindex_in_sitemap"
+        | "internal_link_points_to_non_canonical"
+        | "internal_link_points_to_noindex"
+        | "duplicate_content_competing_canonical"
         | "robots_blocks_sitemap_url"
         | "title_too_long"
         | "missing_meta_description"
@@ -170,6 +173,8 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
         | "nav_set_divergence"
         | "template_artifact_leak"
         | "ssr_empty_state_leak"
+        | "empty_ssr_table"
+        | "duplicate_table_rows"
         | "thin_content_page"
         | "color_token_sprawl"
         | "computed_style_outlier" => RuleSpec {
@@ -225,7 +230,10 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
             default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },
-        "broken_english_ordinal" | "currency_sign_typo" | "grammar_plural_bug" => RuleSpec {
+        "broken_english_ordinal"
+        | "currency_sign_typo"
+        | "grammar_plural_bug"
+        | "duplicate_word_phrase" => RuleSpec {
             id: "copy_polish",
             category: "Copy & Formatting Polish",
             impact: "Glitches like '82th', '$-2.95', or '1 items' make automated data pages look unpolished.",

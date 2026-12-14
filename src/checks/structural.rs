@@ -803,5 +803,144 @@ pub fn check(
         }
     }
 
+    // 9. GSC Indexing Guards:
+    //    a) internal_link_points_to_non_canonical (prevents "Alternate page with proper canonical tag" crawl waste)
+    //    b) internal_link_points_to_noindex (prevents "Excluded by 'noindex' tag" crawl waste)
+    //    c) duplicate_content_competing_canonical (prevents "Duplicate, Google chose different canonical than user")
+    let mut hash_groups: BTreeMap<String, Vec<&crate::ir::RouteNode>> = BTreeMap::new();
+    for route in graph.routes.values() {
+        let noindex = is_noindex(route.robots.as_deref());
+
+        // 9a. Internal links pointing to a route whose <link rel="canonical"> points elsewhere
+        if !noindex && !route.incoming_links.is_empty() {
+            if let Some(canon) = &route.canonical_url {
+                if let Ok(parsed) = url::Url::parse(canon) {
+                    let canon_path = parsed.path().to_string();
+                    let canon_norm = if canon_path.len() > 1 {
+                        canon_path.trim_end_matches('/').to_string()
+                    } else {
+                        canon_path.clone()
+                    };
+                    let route_norm = if route.path.len() > 1 {
+                        route.path.trim_end_matches('/').to_string()
+                    } else {
+                        route.path.clone()
+                    };
+                    if canon_norm != route_norm {
+                        findings.push(create_finding(
+                            "internal_link_points_to_non_canonical",
+                            Severity::P2,
+                            DetectionMethod::Deterministic,
+                            &format!("{}::non_canon_inlink", route.id),
+                            format!("Internal links point to non-canonical route {}", route.path),
+                            format!(
+                                "{} internal page(s) link to {}, whose canonical URL is \"{}\". Update internal links to point directly to the canonical URL.",
+                                route.incoming_links.len(),
+                                route.path,
+                                canon
+                            ),
+                            vec![Evidence {
+                                route: Some(route.path.clone()),
+                                selector: Some("link[rel='canonical']".to_string()),
+                                excerpt: Some(canon.clone()),
+                                observed_value: Some(serde_json::json!({
+                                    "incoming_from": route.incoming_links.iter().take(5).collect::<Vec<_>>(),
+                                    "canonical_url": canon
+                                })),
+                                source_type: Some(route.source_type),
+                                source_location: route.source_location.clone(),
+                                observation_id: None,
+                            }],
+                            vec![route.path.clone()],
+                            vec![],
+                            vec![route.template_id.clone()],
+                            Some(format!("Update internal <a href> links from {} to canonical path {}.", route.path, canon_path)),
+                            "beetle:structural",
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 9b. Internal links pointing to a noindex page (excluding auth/admin paths)
+        let is_auth_admin = route.path.starts_with("/admin")
+            || route.path.starts_with("/login")
+            || route.path.starts_with("/auth");
+        if noindex && !is_auth_admin && !route.incoming_links.is_empty() {
+            findings.push(create_finding(
+                "internal_link_points_to_noindex",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("{}::noindex_inlink", route.id),
+                format!("Internal links point to noindex route {}", route.path),
+                format!(
+                    "{} internal page(s) link to noindex route {} — wastes crawl budget and triggers GSC 'Excluded by noindex' alerts.",
+                    route.incoming_links.len(),
+                    route.path
+                ),
+                vec![Evidence {
+                    route: Some(route.path.clone()),
+                    selector: Some("meta[name='robots']".to_string()),
+                    excerpt: route.robots.clone(),
+                    observed_value: Some(serde_json::json!(route.incoming_links.iter().take(5).collect::<Vec<_>>())),
+                    source_type: Some(route.source_type),
+                    source_location: route.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![route.path.clone()],
+                vec![],
+                vec![route.template_id.clone()],
+                Some("Remove internal links to empty/noindex routes, or make the destination indexable with real content.".to_string()),
+                "beetle:structural",
+            ));
+        }
+
+        // 9c. Collect indexable self-canonical routes by content_hash
+        if !noindex && route.word_count >= 40 && !route.content_hash.is_empty() {
+            let is_self_or_missing_canon = match &route.canonical_url {
+                None => true,
+                Some(c) => url::Url::parse(c)
+                    .map(|u| u.path().trim_end_matches('/') == route.path.trim_end_matches('/'))
+                    .unwrap_or(true),
+            };
+            if is_self_or_missing_canon {
+                hash_groups.entry(route.content_hash.clone()).or_default().push(route);
+            }
+        }
+    }
+
+    for (chash, group) in hash_groups {
+        if group.len() > 1 {
+            let paths: Vec<String> = group.iter().map(|r| r.path.clone()).collect();
+            let first = group[0];
+            findings.push(create_finding(
+                "duplicate_content_competing_canonical",
+                Severity::P1,
+                DetectionMethod::Deterministic,
+                &format!("dup_content::{chash}"),
+                format!("{} indexable routes have identical content with competing canonicals", group.len()),
+                format!(
+                    "Routes {} share identical content hash ({}) while each claiming self-canonical — triggers GSC 'Duplicate, Google chose different canonical than user'.",
+                    paths.join(", "),
+                    &chash[..chash.len().min(12)]
+                ),
+                vec![Evidence {
+                    route: Some(first.path.clone()),
+                    selector: Some("link[rel='canonical']".to_string()),
+                    excerpt: first.title.clone(),
+                    observed_value: Some(serde_json::json!(paths)),
+                    source_type: Some(first.source_type),
+                    source_location: first.source_location.clone(),
+                    observation_id: None,
+                }],
+                paths,
+                vec![],
+                vec![first.template_id.clone()],
+                Some("Consolidate duplicate slugs via 301 redirect or point alternates to one canonical URL.".to_string()),
+                "beetle:structural",
+            ));
+        }
+    }
+
     findings
 }
