@@ -24,13 +24,15 @@ The single Beetle binary includes a zero-dependency JSON-RPC 2.0 MCP server over
 | `beetle_gate` | Scan a static build directory and return a compact, template-clustered fix manifest (`passed`, `failure_reasons`, `root_cause_clusters`). |
 | `beetle_explain` | Inspect full evidence, provenance, affected routes, and remediation for a specific `finding_id`, fingerprint, or `rule_id`. |
 | `beetle_graph` | Query SiteGraph IR counts or inspect all extracted facts and observations for one `entity` (e.g. `product:pro-widget`). |
+| `beetle_diff` | Compare any two targets (snapshot JSON, static build dir, or live URL) to detect dropped routes, mutated facts, and template structure regressions. |
 
 ## 2. CLI Agent Loop
 
 Run Beetle directly in any terminal or agent harness:
 
 ```bash
-# 1. Compact, token-efficient failure clusters (1 cluster per template root cause)
+# 1. Ultra-compact, token-efficient output for LLM loops (--format llm) or JSON clusters (--agent)
+beetle gate ./dist --format llm
 beetle gate ./dist --agent
 
 # 2. Inspect exact evidence & source locations for one finding

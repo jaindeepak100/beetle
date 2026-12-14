@@ -3,7 +3,8 @@ use beetle_site::config::BeetleConfig;
 use beetle_site::diff::run_beetle_diff;
 use beetle_site::mcp::run_mcp_stdio;
 use beetle_site::reporters::{
-    format_agent_manifest_with_source_map, format_json, format_junit, format_markdown, format_sarif,
+    format_agent_manifest_with_source_map, format_json, format_junit, format_llm, format_markdown,
+    format_sarif,
 };
 use beetle_site::{run_beetle, run_beetle_with_live, LiveOptions};
 use clap::{Parser, Subcommand};
@@ -43,6 +44,9 @@ enum Commands {
         junit: bool,
         #[arg(long)]
         agent: bool,
+        /// Output format: markdown, json, sarif, junit, agent, or llm
+        #[arg(long)]
+        format: Option<String>,
     },
     /// Run SSRF-hardened live HTTP checks (+ optional LibreCrawl JSON ingest)
     Live {
@@ -72,6 +76,9 @@ enum Commands {
         junit: bool,
         #[arg(long)]
         agent: bool,
+        /// Output format: markdown, json, sarif, junit, agent, or llm
+        #[arg(long)]
+        format: Option<String>,
     },
     /// Run native pure-Rust CDP visual & runtime checks (JS route discovery, live assets/fonts, dead buttons, computed CSS, CLS, multi-viewport responsive)
     Visual {
@@ -98,6 +105,9 @@ enum Commands {
         junit: bool,
         #[arg(long)]
         agent: bool,
+        /// Output format: markdown, json, sarif, junit, agent, or llm
+        #[arg(long)]
+        format: Option<String>,
     },
     /// Run full configured integrity gate & exit non-zero on policy failure
     Gate {
@@ -120,6 +130,9 @@ enum Commands {
         junit: bool,
         #[arg(long)]
         agent: bool,
+        /// Output format: markdown, json, sarif, junit, agent, or llm
+        #[arg(long)]
+        format: Option<String>,
     },
     /// Differential SiteGraph oracle: compare any two targets (sitegraph.json snapshot, build dir, or live URL)
     Diff {
@@ -146,6 +159,9 @@ enum Commands {
         junit: bool,
         #[arg(long)]
         agent: bool,
+        /// Output format: markdown, json, sarif, junit, agent, or llm
+        #[arg(long)]
+        format: Option<String>,
     },
     /// Save or update beetle-baseline.json from current scan (with anti-cheating growth guard)
     Baseline {
@@ -220,17 +236,28 @@ fn emit_report(
     sarif: bool,
     junit: bool,
     agent: bool,
+    format: Option<&str>,
 ) {
-    if json {
-        print!("{}", format_json(report));
-    } else if sarif {
-        print!("{}", format_sarif(report));
-    } else if junit {
-        print!("{}", format_junit(report));
-    } else if agent {
-        print!("{}", format_agent_manifest_with_source_map(report, &cfg.source_map));
-    } else {
-        print!("{}", format_markdown(report));
+    match format.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("json") => print!("{}", format_json(report)),
+        Some("sarif") => print!("{}", format_sarif(report)),
+        Some("junit") => print!("{}", format_junit(report)),
+        Some("agent") => print!("{}", format_agent_manifest_with_source_map(report, &cfg.source_map)),
+        Some("llm") => print!("{}", format_llm(report, &cfg.source_map)),
+        Some("markdown") | Some("md") => print!("{}", format_markdown(report)),
+        _ => {
+            if json {
+                print!("{}", format_json(report));
+            } else if sarif {
+                print!("{}", format_sarif(report));
+            } else if junit {
+                print!("{}", format_junit(report));
+            } else if agent {
+                print!("{}", format_agent_manifest_with_source_map(report, &cfg.source_map));
+            } else {
+                print!("{}", format_markdown(report));
+            }
+        }
     }
 }
 
@@ -268,13 +295,14 @@ fail_on_regression = true
             sarif,
             junit,
             agent,
+            format,
         } => {
             let mut cfg = load_and_override(config, dir, base_url, baseline, max_pages);
             if mechanical_only {
                 cfg.gate.mechanical_only = true;
             }
             match run_beetle("fast", &cfg, &[]) {
-                Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent),
+                Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent, format.as_deref()),
                 Err(e) => {
                     eprintln!("Beetle error: {e}");
                     process::exit(1);
@@ -295,6 +323,7 @@ fail_on_regression = true
             sarif,
             junit,
             agent,
+            format,
         } => {
             let urls: Vec<String> = url
                 .split(',')
@@ -315,7 +344,7 @@ fail_on_regression = true
             }
             let opts = LiveOptions { crawl, max_depth, screenshots_dir: None, skip_native_visual: false };
             match run_beetle_with_live("live", &cfg, &urls, &opts) {
-                Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent),
+                Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent, format.as_deref()),
                 Err(e) => {
                     eprintln!("Beetle error: {e}");
                     process::exit(1);
@@ -335,6 +364,7 @@ fail_on_regression = true
             sarif,
             junit,
             agent,
+            format,
         } => {
             let urls: Vec<String> = url
                 .as_deref()
@@ -366,7 +396,7 @@ fail_on_regression = true
             let res = run_beetle_with_live("visual", &cfg, &urls, &opts);
             match res {
                 Ok(r) => {
-                    emit_report(&r.report, &cfg, json, sarif, junit, agent);
+                    emit_report(&r.report, &cfg, json, sarif, junit, agent, format.as_deref());
                     if !r.report.passed {
                         process::exit(2);
                     }
@@ -388,6 +418,7 @@ fail_on_regression = true
             sarif,
             junit,
             agent,
+            format,
         } => {
             let mut cfg = load_and_override(config, dir, base_url, baseline, max_pages);
             if mechanical_only {
@@ -395,7 +426,7 @@ fail_on_regression = true
             }
             match run_beetle("fast", &cfg, &[]) {
                 Ok(res) => {
-                    emit_report(&res.report, &cfg, json, sarif, junit, agent);
+                    emit_report(&res.report, &cfg, json, sarif, junit, agent, format.as_deref());
                     if !res.report.passed {
                         process::exit(2);
                     }
@@ -418,6 +449,7 @@ fail_on_regression = true
             sarif,
             junit,
             agent,
+            format,
         } => {
             let mut cfg = load_and_override(config, None, None, None, max_pages);
             cfg.allow_localhost = allow_localhost;
@@ -429,7 +461,7 @@ fail_on_regression = true
             };
             match run_beetle_diff(&reference, &candidate, &cfg, &opts) {
                 Ok(diff_res) => {
-                    emit_report(&diff_res.report, &cfg, json, sarif, junit, agent);
+                    emit_report(&diff_res.report, &cfg, json, sarif, junit, agent, format.as_deref());
                     if !diff_res.report.passed
                         || (fail_on_diff && !diff_res.report.findings.is_empty())
                     {

@@ -264,19 +264,32 @@ pub fn diff_site_graphs(
                     ));
                 }
 
-                // 4. Template / structural shift (Heuristic judgment warning)
-                if ref_r.template_id != cand_r.template_id {
+                // 4. Template / structural shift (compare DOM structural_signature, not URL-only template_id)
+                let ref_sig = reference
+                    .templates
+                    .get(&ref_r.template_id)
+                    .map(|t| t.structural_signature.as_str())
+                    .unwrap_or("");
+                let cand_sig = candidate
+                    .templates
+                    .get(&cand_r.template_id)
+                    .map(|t| t.structural_signature.as_str())
+                    .unwrap_or("");
+                if (!ref_sig.is_empty() && !cand_sig.is_empty() && ref_sig != cand_sig)
+                    || ref_r.template_id != cand_r.template_id
+                {
                     findings.push(create_finding(
                         "diff_template_changed",
                         Severity::P2,
                         DetectionMethod::Heuristic,
                         &format!("template_changed::{path}"),
                         format!(
-                            "Route `{path}` template changed: `{}` -> `{}`",
-                            ref_r.template_id, cand_r.template_id
+                            "Route `{path}` template structure changed (`{}` -> `{}`)",
+                            if ref_sig.is_empty() { &ref_r.template_id } else { ref_sig },
+                            if cand_sig.is_empty() { &cand_r.template_id } else { cand_sig }
                         ),
                         format!(
-                            "Structural DOM/URL template signature changed on `{path}` between `{reference_label}` and `{candidate_label}`."
+                            "Structural DOM template signature changed on `{path}` between `{reference_label}` and `{candidate_label}`."
                         ),
                         vec![Evidence {
                             route: Some((*path).to_string()),
@@ -284,7 +297,9 @@ pub fn diff_site_graphs(
                             excerpt: None,
                             observed_value: Some(serde_json::json!({
                                 "before_template": ref_r.template_id,
-                                "after_template": cand_r.template_id
+                                "after_template": cand_r.template_id,
+                                "before_signature": ref_sig,
+                                "after_signature": cand_sig
                             })),
                             source_type: Some(cand_r.source_type),
                             source_location: cand_r.source_location.clone(),
@@ -383,12 +398,17 @@ pub fn diff_site_graphs(
                     }
                 }
             }
-            let (eid, pred, _) = key;
+            let (eid, pred, scope_map) = key;
+            let scope_suffix = if scope_map.is_empty() {
+                String::new()
+            } else {
+                format!("::{}", serde_json::to_string(scope_map).unwrap_or_default())
+            };
             findings.push(create_finding(
                 "diff_fact_value_mutated",
                 sev,
                 DetectionMethod::Deterministic,
-                &format!("mutated_fact::{eid}::{pred}"),
+                &format!("mutated_fact::{eid}::{pred}{scope_suffix}"),
                 format!(
                     "Fact `{eid}.{pred}` mutated: `{}` -> `{}`{}",
                     rf.value,

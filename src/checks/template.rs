@@ -468,6 +468,81 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
             ));
         }
 
+        if f.empty_ssr_tables > 0 && !noindex {
+            findings.push(create_finding(
+                "empty_ssr_table",
+                Severity::P1,
+                DetectionMethod::Deterministic,
+                &format!("{}::empty-ssr-table", r.id),
+                format!("{} empty SSR <tbody> table(s) on {}", f.empty_ssr_tables, r.path),
+                format!("Route {} renders {} table(s) with column headers (<thead>) but empty <tbody> in raw HTML, hiding core data from search/LLM crawlers.", r.path, f.empty_ssr_tables),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("table > tbody:empty".to_string()),
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.empty_ssr_tables)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Server-side render initial table rows inside <tbody> so crawlers and no-JS users see real data.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.duplicate_table_rows.is_empty() {
+            findings.push(create_finding(
+                "duplicate_table_rows",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("{}::dup-table-rows", r.id),
+                format!("Identical duplicate data rows ({}) on {}", f.duplicate_table_rows.join(", "), r.path),
+                format!("Table on {} contains rows with different labels but 100% identical numeric columns: {}.", r.path, f.duplicate_table_rows.join(", ")),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("table > tbody > tr".to_string()),
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(f.duplicate_table_rows)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Suppress duplicate/aliased breakdown rows when their underlying dataset is identical.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.duplicate_word_phrases.is_empty() {
+            findings.push(create_finding(
+                "duplicate_word_phrase",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("{}::dup-phrase", r.id),
+                format!("Repeated word/phrase typo ({}) on {}", f.duplicate_word_phrases.join(", "), r.path),
+                format!("Visible copy on {} contains repeated adjacent words/phrases: {}.", r.path, f.duplicate_word_phrases.join(", ")),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: None,
+                    excerpt: Some(f.duplicate_word_phrases.join(", ")),
+                    observed_value: Some(serde_json::json!(f.duplicate_word_phrases)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Deduplicate template string concatenation so words/phrases do not repeat.".to_string()),
+                "beetle:template",
+            ));
+        }
+
         for c in &f.inline_hex_colors {
             all_site_colors.insert(c.clone());
         }

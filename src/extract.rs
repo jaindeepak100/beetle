@@ -49,6 +49,11 @@ static SEL_ARIA_BTN: Lazy<Selector> =
 static SEL_SKELETON: Lazy<Selector> =
     Lazy::new(|| Selector::parse("body > header, body > nav, body > main, body > footer, main > section, main > article, main > aside, main > table, main > form").unwrap());
 
+static SEL_TABLE: Lazy<Selector> = Lazy::new(|| Selector::parse("table").unwrap());
+static SEL_THEAD_TH: Lazy<Selector> = Lazy::new(|| Selector::parse("thead th").unwrap());
+static SEL_TBODY: Lazy<Selector> = Lazy::new(|| Selector::parse("tbody").unwrap());
+static SEL_TR: Lazy<Selector> = Lazy::new(|| Selector::parse("tr").unwrap());
+static SEL_TD: Lazy<Selector> = Lazy::new(|| Selector::parse("td").unwrap());
 static RE_TAG_STRIP: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]+>").unwrap());
 static RE_SCRIPT_STYLE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?is)<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>").unwrap()
@@ -68,7 +73,7 @@ static RE_BROKEN_ORDINAL: Lazy<Regex> = Lazy::new(|| {
 static RE_CURRENCY_SIGN: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?:₹|\$|€|£)-\d+(?:\.\d+)?").unwrap());
 static RE_GRAMMAR: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\b1\s+(?:items|products|results|reviews|entries|posts)\b").unwrap()
+    Regex::new(r"(?i)\b1\s+(?:items|products|results|reviews|entries|posts|centuries|sixes|fours|wickets|matches|awards|goals|wins)\b").unwrap()
 });
 static RE_PLACEHOLDER_COPY: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\b(?:lorem\s+ipsum|dolor\s+sit\s+amet|todo:|fixme:|coming\s+soon|your-domain\.com|your-email@example\.com|hello@example\.com|john\s+doe)\b").unwrap()
@@ -304,20 +309,17 @@ fn hydrate_json_ld_facts(
             base_scope.insert("area".to_string(), area.to_ascii_lowercase());
         }
 
-        // Product (@id -> gtin* -> sku -> name; extracts priceValidUntil & areaServed)
+        // Product (gtin* -> sku -> @id -> name; extracts ALL offers, priceValidUntil & areaServed)
         if types.iter().any(|t| t == "Product") {
             let name = json_str(block, "name").unwrap_or_default();
-            let slug = json_str(block, "@id")
-                .map(|id| normalize_schema_id(&id))
-                .or_else(|| {
-                    json_str(block, "gtin")
-                        .or_else(|| json_str(block, "gtin13"))
-                        .or_else(|| json_str(block, "gtin14"))
-                        .or_else(|| json_str(block, "gtin12"))
-                        .or_else(|| json_str(block, "gtin8"))
-                        .or_else(|| json_str(block, "sku"))
-                        .map(|k| slugify(&k))
-                })
+            let slug = json_str(block, "gtin")
+                .or_else(|| json_str(block, "gtin13"))
+                .or_else(|| json_str(block, "gtin14"))
+                .or_else(|| json_str(block, "gtin12"))
+                .or_else(|| json_str(block, "gtin8"))
+                .or_else(|| json_str(block, "sku"))
+                .map(|k| slugify(&k))
+                .or_else(|| json_str(block, "@id").map(|id| normalize_schema_id(&id)))
                 .unwrap_or_else(|| slugify(&name));
 
             if let Some(offers) = block.get("offers") {
@@ -326,7 +328,7 @@ fn hydrate_json_ld_facts(
                 } else {
                     vec![offers]
                 };
-                if let Some(first_offer) = offer_list.first() {
+                for first_offer in offer_list {
                     let mut offer_scope = base_scope.clone();
                     if let Some(area) = extract_area_served(first_offer) {
                         offer_scope.insert("area".to_string(), area.to_ascii_lowercase());
@@ -531,7 +533,18 @@ pub fn extract_page_compiled(
 ) -> GraphContribution {
     let doc = Html::parse_document(&page.html);
     let base_parsed = url::Url::parse(&config.base_url).ok();
-    let page_parsed = url::Url::parse(&page.url).ok();
+    let is_dir_index = page
+        .source_location
+        .as_ref()
+        .and_then(|s| s.file.as_deref())
+        .map(|f| f.ends_with("index.html"))
+        .unwrap_or(false);
+    let page_url_for_join = if is_dir_index && !page.url.ends_with('/') {
+        format!("{}/", page.url)
+    } else {
+        page.url.clone()
+    };
+    let page_parsed = url::Url::parse(&page_url_for_join).ok();
 
     let title = doc
         .select(&SEL_TITLE)
@@ -551,12 +564,24 @@ pub fn extract_page_compiled(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let robots = doc
+    let meta_robots = doc
         .select(&SEL_META_ROBOTS)
         .next()
         .and_then(|el| el.value().attr("content"))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let header_robots = page
+        .response_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-robots-tag"))
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let robots = match (meta_robots, header_robots) {
+        (Some(m), Some(h)) => Some(format!("{m}, {h}")),
+        (Some(m), None) => Some(m),
+        (None, Some(h)) => Some(h),
+        (None, None) => None,
+    };
 
     let og_title = doc
         .select(&SEL_OG_TITLE)
@@ -781,6 +806,50 @@ pub fn extract_page_compiled(
             missing_image_alt_count += 1;
         }
     }
+    if let Some(ref og) = og_image {
+        record_local_asset(og);
+    }
+
+    // Empty SSR tables (<thead> with >=2 columns and empty <tbody>) & duplicate numeric rows
+    let mut empty_ssr_tables = 0usize;
+    let mut duplicate_table_rows = Vec::new();
+    for tbl in doc.select(&SEL_TABLE) {
+        let th_count = tbl.select(&SEL_THEAD_TH).count();
+        if th_count < 2 {
+            continue;
+        }
+        if let Some(tb) = tbl.select(&SEL_TBODY).next() {
+            let rows: Vec<_> = tb.select(&SEL_TR).collect();
+            if rows.is_empty() {
+                empty_ssr_tables += 1;
+            } else {
+                let mut seen_sigs: BTreeMap<String, String> = BTreeMap::new();
+                for tr in rows {
+                    let cells: Vec<String> = tr
+                        .select(&SEL_TD)
+                        .map(|td| RE_WS.replace_all(&td.text().collect::<String>(), " ").trim().to_string())
+                        .collect();
+                    if cells.len() >= 4 {
+                        let label = cells[0].clone();
+                        let numeric_sig = cells[1..].join("|");
+                        let non_zero_nums = cells[1..]
+                            .iter()
+                            .filter(|c| c.chars().any(|ch| ch.is_ascii_digit() && ch != '0'))
+                            .count();
+                        if non_zero_nums >= 3 {
+                            if let Some(prev_label) = seen_sigs.get(&numeric_sig) {
+                                if prev_label != &label && duplicate_table_rows.len() < 4 {
+                                    duplicate_table_rows.push(format!("{prev_label} == {label}"));
+                                }
+                            } else {
+                                seen_sigs.insert(numeric_sig, label);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Visible text preserving spacing across adjacent block tags
     let body_html = doc
@@ -791,7 +860,31 @@ pub fn extract_page_compiled(
     let no_scripts = RE_SCRIPT_STYLE.replace_all(&body_html, " ");
     let stripped = RE_TAG_STRIP.replace_all(&no_scripts, " ");
     let visible_text = RE_WS.replace_all(&stripped, " ").trim().to_string();
+    let body_hash = stable_hash(&visible_text);
     let word_count = visible_text.split_whitespace().count();
+
+    // Adjacent repeated word / 2-word phrase typos (e.g. "stadium stadium", "India won India won")
+    let mut duplicate_word_phrases_set = BTreeSet::new();
+    let words: Vec<&str> = visible_text.split_whitespace().collect();
+    for i in 0..words.len() {
+        let w1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        if w1.len() >= 3 && i + 1 < words.len() {
+            let w2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            if w1 == w2 && w1.chars().all(|c| c.is_alphabetic()) {
+                duplicate_word_phrases_set.insert(format!("{w1} {w2}"));
+            }
+        }
+        if i + 3 < words.len() {
+            let a = words[i].to_lowercase();
+            let b = words[i + 1].to_lowercase();
+            let c = words[i + 2].to_lowercase();
+            let d = words[i + 3].to_lowercase();
+            if a.len() >= 3 && b.len() >= 3 && a == c && b == d && a.chars().all(|ch| ch.is_alphabetic()) && b.chars().all(|ch| ch.is_alphabetic()) {
+                duplicate_word_phrases_set.insert(format!("{a} {b} {c} {d}"));
+            }
+        }
+    }
+    let duplicate_word_phrases: Vec<String> = duplicate_word_phrases_set.into_iter().take(5).collect();
 
     // Template leaks (scanned on script/style-stripped body HTML so RSC/SPA JSON payloads never false-positive!)
     let mut template_leaks = Vec::new();
@@ -1010,6 +1103,7 @@ pub fn extract_page_compiled(
             json_ld_blocks: json_ld_blocks.clone(),
             json_ld_errors,
             content_hash: page.content_hash.clone(),
+            body_hash,
             source_type: page.source_type,
             source_location: page.source_location.clone(),
             numeric_tokens,
@@ -1029,6 +1123,9 @@ pub fn extract_page_compiled(
                 duplicate_html_ids: dup_ids.into_iter().take(10).collect(),
                 placeholder_hrefs,
                 placeholder_content,
+                empty_ssr_tables,
+                duplicate_table_rows,
+                duplicate_word_phrases,
             },
         }],
         ..Default::default()

@@ -807,6 +807,11 @@ pub fn check(
     //    a) internal_link_points_to_non_canonical (prevents "Alternate page with proper canonical tag" crawl waste)
     //    b) internal_link_points_to_noindex (prevents "Excluded by 'noindex' tag" crawl waste)
     //    c) duplicate_content_competing_canonical (prevents "Duplicate, Google chose different canonical than user")
+    let resolve_canon = |route_url: &str, canon: &str| -> Option<url::Url> {
+        url::Url::parse(canon)
+            .ok()
+            .or_else(|| url::Url::parse(route_url).ok().and_then(|u| u.join(canon).ok()))
+    };
     let mut hash_groups: BTreeMap<String, Vec<&crate::ir::RouteNode>> = BTreeMap::new();
     for route in graph.routes.values() {
         let noindex = is_noindex(route.robots.as_deref());
@@ -814,7 +819,7 @@ pub fn check(
         // 9a. Internal links pointing to a route whose <link rel="canonical"> points elsewhere
         if !noindex && !route.incoming_links.is_empty() {
             if let Some(canon) = &route.canonical_url {
-                if let Ok(parsed) = url::Url::parse(canon) {
+                if let Some(parsed) = resolve_canon(&route.url, canon) {
                     let canon_path = parsed.path().to_string();
                     let canon_norm = if canon_path.len() > 1 {
                         canon_path.trim_end_matches('/').to_string()
@@ -895,16 +900,21 @@ pub fn check(
             ));
         }
 
-        // 9c. Collect indexable self-canonical routes by content_hash
-        if !noindex && route.word_count >= 40 && !route.content_hash.is_empty() {
+        // 9c. Collect indexable self-canonical routes by body_hash (excludes <head>/<link rel="canonical">)
+        let dup_hash = if !route.body_hash.is_empty() {
+            &route.body_hash
+        } else {
+            &route.content_hash
+        };
+        if !noindex && route.word_count >= 40 && !dup_hash.is_empty() {
             let is_self_or_missing_canon = match &route.canonical_url {
                 None => true,
-                Some(c) => url::Url::parse(c)
+                Some(c) => resolve_canon(&route.url, c)
                     .map(|u| u.path().trim_end_matches('/') == route.path.trim_end_matches('/'))
                     .unwrap_or(true),
             };
             if is_self_or_missing_canon {
-                hash_groups.entry(route.content_hash.clone()).or_default().push(route);
+                hash_groups.entry(dup_hash.clone()).or_default().push(route);
             }
         }
     }

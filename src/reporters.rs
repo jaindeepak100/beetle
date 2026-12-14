@@ -279,6 +279,86 @@ pub fn format_agent_manifest_with_source_map(
     serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()) + "\n"
 }
 
+/// Token-efficient, action-oriented output format designed for AI coding agents (`--format llm`).
+pub fn format_llm(report: &GateReport, source_map: &BTreeMap<String, String>) -> String {
+    let mut out = String::new();
+    let status = if report.passed { "PASS" } else { "FAIL" };
+    let p0 = *report.counts_by_severity.get(&Severity::P0).unwrap_or(&0);
+    let p1 = *report.counts_by_severity.get(&Severity::P1).unwrap_or(&0);
+    let p2 = *report.counts_by_severity.get(&Severity::P2).unwrap_or(&0);
+    let p3 = *report.counts_by_severity.get(&Severity::P3).unwrap_or(&0);
+
+    let active: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.status != FindingStatus::Resolved && f.status != FindingStatus::Suppressed)
+        .collect();
+
+    out.push_str(&format!(
+        "BEETLE status={status} routes={} duration_ms={} active={} (P0={p0} P1={p1} P2={p2} P3={p3})\n",
+        report.routes_scanned,
+        report.duration_ms,
+        active.len()
+    ));
+    if !report.failure_reasons.is_empty() {
+        out.push_str(&format!("GATE_FAIL: {}\n", report.failure_reasons.join("; ")));
+    }
+    if active.is_empty() {
+        out.push_str("OK: 0 active issues.\n");
+        return out;
+    }
+
+    // Group compactly by (severity_rank, rule_id)
+    let mut groups: BTreeMap<(u8, String), Vec<&Finding>> = BTreeMap::new();
+    for f in active {
+        let rank = match f.severity {
+            Severity::P0 => 0,
+            Severity::P1 => 1,
+            Severity::P2 => 2,
+            Severity::P3 => 3,
+        };
+        groups.entry((rank, f.rule_id.clone())).or_default().push(f);
+    }
+
+    for ((_, rule_id), items) in groups {
+        let first = items[0];
+        let method = match first.detection_method {
+            crate::ir::DetectionMethod::Deterministic => "deterministic",
+            crate::ir::DetectionMethod::Heuristic => "heuristic",
+            crate::ir::DetectionMethod::Assisted => "assisted",
+        };
+        out.push_str(&format!(
+            "\n[{:?}] {} (count={}, method={})\n",
+            first.severity,
+            rule_id,
+            items.len(),
+            method
+        ));
+        if let Some(rem) = &first.remediation {
+            out.push_str(&format!("  fix: {rem}\n"));
+        }
+        for f in items.iter().take(8) {
+            let route = f
+                .affected_routes
+                .first()
+                .map(|s| s.as_str())
+                .unwrap_or("(site)");
+            let tmpl_src = f
+                .template_ids
+                .first()
+                .and_then(|t| source_map.get(t))
+                .map(|s| format!(" src={s}"))
+                .unwrap_or_default();
+            out.push_str(&format!("  - {route}: {}{tmpl_src}\n", f.title));
+        }
+        if items.len() > 8 {
+            out.push_str(&format!("  - (+{} more)\n", items.len() - 8));
+        }
+    }
+
+    out
+}
+
 pub fn format_sarif(report: &GateReport) -> String {
     let mut rules_map = BTreeMap::new();
     let mut results = Vec::new();

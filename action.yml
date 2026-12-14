@@ -14,9 +14,9 @@ inputs:
     required: false
     default: "https://example.com"
   version:
-    description: "Beetle release tag to download (e.g. v0.3.0)"
+    description: "Beetle release tag to download (e.g. v0.4.0)"
     required: false
-    default: "v0.3.0"
+    default: "v0.4.0"
   sarif-output:
     description: "Optional path to write SARIF 2.1.0 report"
     required: false
@@ -27,6 +27,8 @@ runs:
   steps:
     - name: Download & verify Beetle prebuilt binary
       shell: bash
+      env:
+        BEETLE_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
         ARCH=$(uname -m)
@@ -36,12 +38,16 @@ runs:
         elif [[ "$OS" == "Darwin" && "$ARCH" == "arm64" ]]; then ASSET="beetle-darwin-arm64"
         elif [[ "$OS" == "Darwin" && "$ARCH" == "x86_64" ]]; then ASSET="beetle-darwin-x64"
         else echo "Unsupported runner $OS/$ARCH"; exit 1; fi
-        BASE="https://github.com/jaindeepak100/beetle/releases/download/${{ inputs.version }}"
+        BASE="https://github.com/jaindeepak100/beetle/releases/download/${BEETLE_VERSION}"
         curl -fsSL "$BASE/$ASSET" -o /tmp/beetle
         curl -fsSL "$BASE/checksums.sha256" -o /tmp/checksums.sha256
         EXPECTED=$(grep " $ASSET\$" /tmp/checksums.sha256 | awk '{print $1}')
-        ACTUAL=$(sha256sum /tmp/beetle | awk '{print $1}')
-        if [[ "$EXPECTED" != "$ACTUAL" ]]; then
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL=$(sha256sum /tmp/beetle | awk '{print $1}')
+        else
+          ACTUAL=$(shasum -a 256 /tmp/beetle | awk '{print $1}')
+        fi
+        if [[ -z "$EXPECTED" || "$EXPECTED" != "$ACTUAL" ]]; then
           echo "SHA-256 mismatch! expected=$EXPECTED actual=$ACTUAL"
           exit 1
         fi
@@ -49,9 +55,14 @@ runs:
 
     - name: Run Beetle Gate
       shell: bash
+      env:
+        BEETLE_DIR: ${{ inputs.dir }}
+        BEETLE_BASE_URL: ${{ inputs.base-url }}
+        BEETLE_SARIF_OUTPUT: ${{ inputs.sarif-output }}
       run: |
-        if [[ -n "${{ inputs.sarif-output }}" ]]; then
-          /tmp/beetle gate "${{ inputs.dir }}" --base-url "${{ inputs.base-url }}" --sarif > "${{ inputs.sarif-output }}"
+        set -euo pipefail
+        if [[ -n "$BEETLE_SARIF_OUTPUT" ]]; then
+          /tmp/beetle gate "$BEETLE_DIR" --base-url "$BEETLE_BASE_URL" --sarif > "$BEETLE_SARIF_OUTPUT"
         else
-          /tmp/beetle gate "${{ inputs.dir }}" --base-url "${{ inputs.base-url }}"
+          /tmp/beetle gate "$BEETLE_DIR" --base-url "$BEETLE_BASE_URL"
         fi

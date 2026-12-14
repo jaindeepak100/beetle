@@ -808,6 +808,7 @@ fn tier2_thin_content_heuristic_catches_sparse_shell_and_skips_rich_page() {
     let tmp = tempdir().unwrap();
     let pub_dir = tmp.path().join("public");
     fs::create_dir_all(pub_dir.join("sparse")).unwrap();
+    fs::write(pub_dir.join("og.png"), b"png").unwrap();
     fs::create_dir_all(pub_dir.join("rich")).unwrap();
 
     // Heavy DOM skeleton (>15 elements) with only 4 visible words -> must trigger thin_content_page
@@ -1038,6 +1039,7 @@ fn tier2_mechanical_vs_judgment_split_and_mechanical_only_gate() {
     let tmp = tempdir().unwrap();
     let pub_dir = tmp.path().join("public");
     fs::create_dir_all(pub_dir.join("sparse")).unwrap();
+    fs::write(pub_dir.join("og.png"), b"png").unwrap();
     // Clean homepage + a sparse shell page that triggers Heuristic `thin_content_page` (P1)
     // but zero Deterministic P0/P1 failures.
     fs::write(
@@ -1076,6 +1078,34 @@ fn tier2_mechanical_vs_judgment_split_and_mechanical_only_gate() {
     let r_mech = run_beetle("fast", &cfg, &[]).unwrap();
     assert!(r_mech.report.passed);
     assert!(*r_mech.report.counts_by_method.get("heuristic").unwrap_or(&0) >= 1);
+}
+
+#[test]
+fn tier2_ssr_table_duplicate_rows_and_phrase_detectors() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("p")).unwrap();
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Home</title><meta name="description" content="Home page"><meta property="og:title" content="Home"><meta property="og:image" content="https://s.test/og.png"></head><body><main><h1>Home</h1><p>Welcome to the site directory with real prose and links.</p><a href="/p">Player</a></main></body></html>"#,
+    ).unwrap();
+    fs::write(pub_dir.join("og.png"), b"png").unwrap();
+    fs::write(
+        pub_dir.join("p/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Player</title><meta name="description" content="Player profile"><meta property="og:title" content="Player"><meta property="og:image" content="https://s.test/missing-og.png"></head><body><main><h1>Player</h1><p>Played at England stadium stadium and scored 1 centuries.</p><table><thead><tr><th>Format</th><th>Mat</th><th>Inns</th><th>Runs</th></tr></thead><tbody></tbody></table><table><thead><tr><th>Format</th><th>Mat</th><th>Inns</th><th>Runs</th></tr></thead><tbody><tr><td>Tests</td><td>90</td><td>144</td><td>4876</td></tr><tr><td>FC</td><td>90</td><td>144</td><td>4876</td></tr></tbody></table><a href="/">Home</a></main></body></html>"#,
+    ).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://s.test".to_string();
+    cfg.baseline_path = None;
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    let ids: Vec<&str> = res.report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(ids.contains(&"empty_ssr_table"), "expected empty_ssr_table in {ids:?}");
+    assert!(ids.contains(&"duplicate_table_rows"), "expected duplicate_table_rows in {ids:?}");
+    assert!(ids.contains(&"duplicate_word_phrase"), "expected duplicate_word_phrase in {ids:?}");
+    assert!(ids.contains(&"grammar_plural_bug"), "expected grammar_plural_bug in {ids:?}");
+    assert!(ids.contains(&"broken_static_asset"), "expected broken_static_asset for missing og:image in {ids:?}");
 }
 
 #[test]
@@ -1125,4 +1155,238 @@ fn tier2_llm_breadcrumb_detectors_placeholder_href_and_copy() {
         (f.rule_id == "placeholder_href_leak" || f.rule_id == "placeholder_content_leak")
             && f.affected_routes.contains(&"/clean".to_string())
     }));
+}
+
+#[test]
+fn product_critic_gsc_self_canonical_dupes_relative_canonical_and_relative_links() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("alias-a")).unwrap();
+    fs::create_dir_all(pub_dir.join("alias-b")).unwrap();
+    fs::create_dir_all(pub_dir.join("alt-page")).unwrap();
+    fs::create_dir_all(pub_dir.join("blog/post-1")).unwrap();
+    fs::create_dir_all(pub_dir.join("blog/post-1/sub")).unwrap();
+
+    // 45+ words of identical body text on two routes with DISTINCT self-referencing canonicals
+    let shared_body = "<main><h1>Cricket Valuation Model</h1><p>This comprehensive guide explains how modern cricket analytics models player valuation using ball by ball expected runs, dismissal probability, venue baselines, phase leverage, recency decay, empirical Bayes shrinkage, and franchise auction clearing dynamics across global T20 leagues worldwide for scouts and analysts.</p></main>";
+    fs::write(
+        pub_dir.join("alias-a/index.html"),
+        format!(r#"<!doctype html><html><head><title>Alias A</title><link rel="canonical" href="https://site.test/alias-a"></head><body>{shared_body}</body></html>"#),
+    ).unwrap();
+    fs::write(
+        pub_dir.join("alias-b/index.html"),
+        format!(r#"<!doctype html><html><head><title>Alias B</title><link rel="canonical" href="/alias-b"></head><body>{shared_body}</body></html>"#),
+    ).unwrap();
+
+    // Route with RELATIVE non-canonical pointing to /alias-a, linked from /
+    fs::write(
+        pub_dir.join("alt-page/index.html"),
+        r#"<!doctype html><html><head><title>Alt Page</title><link rel="canonical" href="/alias-a"></head><body><main><h1>Alt</h1></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html><head><title>Home</title></head><body><main><h1>Home</h1><a href="/alt-page">Alt</a></main></body></html>"#,
+    ).unwrap();
+
+    // Relative link `sub` from /blog/post-1/ must resolve to /blog/post-1/sub (not /sub)
+    fs::write(
+        pub_dir.join("blog/post-1/index.html"),
+        r#"<!doctype html><html><head><title>Post 1</title></head><body><main><h1>Post 1</h1><a href="sub">Sub</a></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("blog/post-1/sub/index.html"),
+        r#"<!doctype html><html><head><title>Sub</title></head><body><main><h1>Sub</h1></main></body></html>"#,
+    ).unwrap();
+
+    let cfg = BeetleConfig {
+        dir: Some(pub_dir.to_string_lossy().to_string()),
+        base_url: "https://site.test".to_string(),
+        baseline_path: None,
+        ..Default::default()
+    };
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    let rules: BTreeSet<&str> = res.report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(
+        rules.contains("duplicate_content_competing_canonical"),
+        "Expected duplicate_content_competing_canonical on distinct self-canonicals, got: {rules:?}"
+    );
+    assert!(
+        rules.contains("internal_link_points_to_non_canonical"),
+        "Expected internal_link_points_to_non_canonical on relative canonical, got: {rules:?}"
+    );
+    let sub_route = res.graph.routes.values().find(|r| r.path == "/blog/post-1/sub").unwrap();
+    assert!(
+        !sub_route.incoming_links.is_empty(),
+        "Expected relative link `sub` on /blog/post-1/ to populate incoming_links on /blog/post-1/sub"
+    );
+}
+
+#[test]
+fn product_critic_diff_template_signature_and_mechanical_only_gate() {
+    let tmp = tempdir().unwrap();
+    let v1 = tmp.path().join("v1");
+    let v2 = tmp.path().join("v2");
+    fs::create_dir_all(&v1).unwrap();
+    fs::create_dir_all(&v2).unwrap();
+
+    // v1 has <header><main><h1>...</h1></main><footer></footer>
+    fs::write(
+        v1.join("index.html"),
+        r#"<!doctype html><html><head><title>Home</title></head><body><header><nav><a href="/">Home</a></nav></header><main><h1>Home</h1></main><footer><p>Foot</p></footer></body></html>"#,
+    ).unwrap();
+    // v2 changes DOM skeleton drastically on same path `/` + adds heuristic copy typo ("82th")
+    fs::write(
+        v2.join("index.html"),
+        r#"<!doctype html><html><head><title>Home</title></head><body><section><article><div><h1>Home</h1><p>Ranked 82th overall.</p></div></article></section></body></html>"#,
+    ).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.base_url = "https://diff.test".to_string();
+    cfg.baseline_path = None;
+    let diff = run_beetle_diff(
+        &v1.to_string_lossy(),
+        &v2.to_string_lossy(),
+        &cfg,
+        &beetle_site::LiveOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        diff.report.findings.iter().any(|f| f.rule_id == "diff_template_changed"),
+        "Expected diff_template_changed on DOM skeleton change"
+    );
+
+    // Mechanical-only gate must mark broken_english_ordinal as Heuristic (not Deterministic)
+    cfg.dir = Some(v2.to_string_lossy().to_string());
+    cfg.gate.mechanical_only = true;
+    let run = run_beetle("fast", &cfg, &[]).unwrap();
+    let ord = run.report.findings.iter().find(|f| f.rule_id == "broken_english_ordinal").unwrap();
+    assert_eq!(
+        ord.detection_method,
+        beetle_site::ir::DetectionMethod::Heuristic,
+        "rules.rs default_method must classify broken_english_ordinal as Heuristic"
+    );
+}
+
+#[test]
+fn product_critic_json_ld_sku_precedence_multi_offer_and_llm_format() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    fs::create_dir_all(pub_dir.join("p1")).unwrap();
+    fs::create_dir_all(pub_dir.join("p2")).unwrap();
+
+    // Two pages with DIFFERENT @id URIs but SAME sku ("SKU-PRO") and contradicting prices (99 vs 149)
+    // Plus second offer in array (EUR 89)
+    fs::write(
+        pub_dir.join("p1/index.html"),
+        r#"<!doctype html><html><head><title>P1</title><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","@id":"https://shop.test/p1#prod","sku":"SKU-PRO","name":"Pro","offers":[{"@type":"Offer","price":99,"priceCurrency":"USD","areaServed":"US"},{"@type":"Offer","price":89,"priceCurrency":"EUR","areaServed":"DE"}]}</script></head><body><main><h1>P1</h1></main></body></html>"#,
+    ).unwrap();
+    fs::write(
+        pub_dir.join("p2/index.html"),
+        r#"<!doctype html><html><head><title>P2</title><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","@id":"https://shop.test/p2#prod","sku":"SKU-PRO","name":"Pro","offers":{"@type":"Offer","price":149,"priceCurrency":"USD","areaServed":"US"}}</script></head><body><main><h1>P2</h1></main></body></html>"#,
+    ).unwrap();
+
+    let cfg = BeetleConfig {
+        dir: Some(pub_dir.to_string_lossy().to_string()),
+        base_url: "https://shop.test".to_string(),
+        baseline_path: None,
+        ..Default::default()
+    };
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(
+        res.report.findings.iter().any(|f| f.rule_id == "cross_route_fact_contradiction"),
+        "SKU must take precedence over @id so cross-route price drift is caught"
+    );
+    // Multi-offer array must index the second (EUR) offer too
+    assert!(
+        res.graph.facts.values().any(|f| f.unit.as_deref() == Some("EUR")),
+        "All offers in JSON-LD offers array must be indexed"
+    );
+
+    // Compact --format llm output
+    let llm_out = beetle_site::reporters::format_llm(&res.report, &cfg.source_map);
+    assert!(llm_out.starts_with("BEETLE status=FAIL"));
+    assert!(llm_out.contains("[P0] cross_route_fact_contradiction"));
+}
+
+#[test]
+fn product_critic_live_http_x_robots_tag_and_cli_binary_llm_format() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_c = stop.clone();
+    let handle = std::thread::spawn(move || {
+        while !stop_c.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let req = String::from_utf8_lossy(&buf);
+                let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                let resp = if path == "/" {
+                    let body = r#"<!doctype html><html><head><title>Live Home</title></head><body><main><h1>Live Home</h1><a href="/secret">Secret</a></main></body></html>"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                } else if path == "/secret" {
+                    let body = r#"<!doctype html><html><head><title>Secret</title></head><body><main><h1>Secret</h1></main></body></html>"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Robots-Tag: noindex, nofollow\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found".to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    });
+
+    let mut cfg = BeetleConfig::default();
+    cfg.allow_localhost = true;
+    cfg.base_url = format!("http://127.0.0.1:{port}");
+    cfg.baseline_path = None;
+    let opts = beetle_site::LiveOptions {
+        crawl: true,
+        max_depth: 1,
+        screenshots_dir: None,
+        skip_native_visual: false,
+    };
+    let live_res = beetle_site::run_beetle_with_live(
+        "live",
+        &cfg,
+        &[format!("http://127.0.0.1:{port}/")],
+        &opts,
+    )
+    .unwrap();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = handle.join();
+
+    // HTTP X-Robots-Tag: noindex on /secret must be detected and trigger internal_link_points_to_noindex
+    let secret = live_res.graph.routes.values().find(|r| r.path == "/secret").unwrap();
+    assert!(
+        secret.robots.as_deref().unwrap_or("").contains("noindex"),
+        "Expected X-Robots-Tag header to populate route.robots"
+    );
+    assert!(
+        live_res.report.findings.iter().any(|f| f.rule_id == "internal_link_points_to_noindex"),
+        "Expected internal_link_points_to_noindex for X-Robots-Tag: noindex target"
+    );
+
+    // End-to-end compiled CLI binary test (`beetle fast <dir> --format llm`)
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("dist");
+    fs::create_dir_all(&pub_dir).unwrap();
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html><head><title>CLI Test</title></head><body><main><h1>CLI Test</h1><a href="/broken">Broken</a></main></body></html>"#,
+    ).unwrap();
+    let bin = env!("CARGO_BIN_EXE_beetle");
+    let out = std::process::Command::new(bin)
+        .args(["fast", pub_dir.to_str().unwrap(), "--base-url", "https://cli.test", "--format", "llm"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("BEETLE status=FAIL"), "stdout was: {stdout}");
+    assert!(stdout.contains("broken_internal_link"), "stdout was: {stdout}");
 }

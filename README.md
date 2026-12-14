@@ -16,15 +16,15 @@ Most QA tools inspect one page at a time or flood CI with noisy 0–100 scores a
 ## What Beetle Does
 
 - **Zero-Dependency Native Rust CDP Visual & Runtime Auditor (`beetle visual`):** Built-in RFC 6455 WebSocket Chrome DevTools Protocol client in pure Rust `std` (zero Node.js, zero Playwright) — detects **dead buttons/tabs**, **multi-viewport responsive overflow/clipping/overlap** (`1280×800`, `768×1024`, `375×812`), **CLS layout shifts**, **broken runtime images (`naturalWidth === 0`)**, **failed `@font-face`/CDN loads**, **computed-style CSS outliers**, and captures PNG screenshots (`--screenshots`).
-- **Built-In Offline MCP Server (`beetle mcp`):** Zero-cost stdio JSON-RPC 2.0 MCP server for **Claude Code, Cursor, Windsurf, and Antigravity** with in-memory session caching and `readOnlyHint: true` annotations (`beetle_gate`, `beetle_explain`, `beetle_graph`).
+- **Built-In Offline MCP Server (`beetle mcp`):** Zero-cost stdio JSON-RPC 2.0 MCP server for **Claude Code, Cursor, Windsurf, and Antigravity** with in-memory session caching and `readOnlyHint: true` annotations (`beetle_gate`, `beetle_explain`, `beetle_graph`, `beetle_diff`).
 - **Zero-Config Cross-Route Factual Consistency:** Automatically hydrates the SiteGraph from Schema.org JSON-LD (`Product`, `Event`, `Organization`, `Article`, `Person`) + static JSON feeds (`data/*.json`) and `/llms.txt`. Its **Fact Comparability Engine** respects scopes (`areaServed`, `inLanguage`, `currency`), unit conversions, relative tolerances, and `priceValidUntil` so different locales never trigger false contradictions.
 - **Template-Clustered Root-Cause Reporting:** Combines normalized URL patterns with DOM structural skeletons to collapse 1,000 repeated page errors into **1 actionable template root cause** with plain-English **What is wrong**, **What it can hurt**, **Sample routes**, and **How to fix**.
 - **Pre-Deploy Static & Live Checks (`beetle fast` / `beetle live`):** Scans 1,500+ routes in ~300ms via Rayon parallel streaming — catching broken internal links, broken `#fragment` anchors, missing static assets, thin-content shells, duplicate HTML IDs, Google Search Console Rich Result criticals & warnings, `robots.txt` vs `sitemap.xml` parity, homepage soft-404s, and accessibility landmark/label defects.
-- **Deterministic CI Gates:** Zero-flake 6-state baseline diff (`new`, `persisting`, `resolved`, `changed`, `suppressed`, `reappeared`) with Markdown, `--json`, GitHub Code Scanning `--sarif`, `--junit` XML, and compact `--agent` fix manifests.
+- **Deterministic CI Gates:** Zero-flake 6-state baseline diff (`new`, `persisting`, `resolved`, `changed`, `suppressed`, `reappeared`) with Markdown, `--format llm` (ultra-compact coding-agent output), `--json`, GitHub Code Scanning `--sarif`, `--junit` XML, and compact `--agent` fix manifests.
 
 ## Beetle vs. Alternatives
 
-| Capability | **Beetle (v0.3.0)** | Lighthouse / Unlighthouse | Screaming Frog | Lychee / Linkinator |
+| Capability | **Beetle (v0.4.0)** | Lighthouse / Unlighthouse | Screaming Frog | Lychee / Linkinator |
 |---|:---:|:---:|:---:|:---:|
 | **Cross-route factual contradiction detection (SiteGraph)** | **Yes (Zero-config JSON-LD)** | No | No | No |
 | **Template-clustered root-cause grouping** | **Yes** | No | Partial | No |
@@ -63,7 +63,8 @@ beetle graph ./public --out sitegraph.json
 beetle diff sitegraph.json ./public-new --fail-on-diff
 beetle diff https://prod.example.com ./dist --fail-on-diff
 
-# Output formats: Markdown (Mechanical vs. Judgment split), AI-agent manifest, SARIF, JUnit XML, or JSON
+# Output formats: LLM-compact, Markdown (Mechanical vs. Judgment split), AI-agent manifest, SARIF, JUnit XML, or JSON
+beetle gate ./public --format llm
 beetle gate ./public --mechanical-only
 beetle gate ./public --agent
 beetle gate ./public --sarif > beetle.sarif

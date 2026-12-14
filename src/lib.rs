@@ -88,7 +88,7 @@ pub fn run_beetle_with_live(
     // Precompile all declarative regexes & CSS selectors ONCE before parallel/live extraction
     let compiled_rules = compile_declarative_rules(&effective_config);
 
-    if mode == "live" && !live_urls.is_empty() {
+    if (mode == "live" || mode == "visual") && !live_urls.is_empty() {
         let pool = LiveClientPool::new();
         let seed_origin = url::Url::parse(&live_urls[0])
             .ok()
@@ -105,13 +105,16 @@ pub fn run_beetle_with_live(
             effective_config.allow_localhost,
         );
 
-        let mut queue: VecDeque<(String, usize)> = live_urls
-            .iter()
-            .map(|u| (u.clone(), 0usize))
-            .collect();
+        let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+        let mut queued: BTreeSet<String> = BTreeSet::new();
+        for u in live_urls {
+            if queued.insert(u.clone()) {
+                queue.push_back((u.clone(), 0usize));
+            }
+        }
         let mut visited: BTreeSet<String> = BTreeSet::new();
 
-        // When --crawl is enabled, also discover URLs from remote /sitemap.xml
+        // When --crawl is enabled, also discover same-origin URLs from remote /sitemap.xml
         if live_opts.crawl {
             let remote_sm = fetch_remote_sitemap_urls(
                 &pool,
@@ -120,7 +123,13 @@ pub fn run_beetle_with_live(
                 effective_config.max_pages,
             );
             for sm_u in &remote_sm {
-                queue.push_back((sm_u.clone(), 1));
+                let same_origin = url::Url::parse(sm_u)
+                    .ok()
+                    .and_then(|u| seed_origin.as_ref().map(|o| u.origin() == *o))
+                    .unwrap_or(false);
+                if same_origin && queued.insert(sm_u.clone()) {
+                    queue.push_back((sm_u.clone(), 1));
+                }
             }
             sitemap_urls = remote_sm;
         }
@@ -212,7 +221,7 @@ pub fn run_beetle_with_live(
                                         .unwrap_or(true);
                                     if same_origin {
                                         let next_url = resolved.to_string();
-                                        if !visited.contains(&next_url) {
+                                        if !visited.contains(&next_url) && queued.insert(next_url.clone()) {
                                             queue.push_back((next_url, depth + 1));
                                         }
                                     }
@@ -290,12 +299,13 @@ pub fn run_beetle_with_live(
     // Native pure-Rust CDP visual & runtime audit when mode == "visual" (zero Node.js / Playwright!)
     // Runs even when domain `plugins = [...]` are configured in beetle.toml, unless `--visual-cmd` overrides it.
     if mode == "visual" && !live_opts.skip_native_visual {
-        let max_visual_routes = effective_config.max_pages.clamp(1, 12);
+        let max_visual_routes = effective_config.max_pages.max(1);
         match visual::run_native_visual_audit(
             static_root_buf.as_deref(),
             live_urls,
             max_visual_routes,
             live_opts.screenshots_dir.as_deref(),
+            effective_config.allow_localhost,
         ) {
             Ok(vf) => plugin_findings.extend(vf),
             Err(err) => return Err(format!("Native visual audit failed: {err}")),
@@ -304,9 +314,8 @@ pub fn run_beetle_with_live(
 
     // Optional LibreCrawl JSON ingestion
     if let Some(lc_path) = &effective_config.librecrawl_json_path {
-        if let Ok(lc_findings) = ingest_librecrawl_json(Path::new(lc_path)) {
-            plugin_findings.extend(lc_findings);
-        }
+        let lc_findings = ingest_librecrawl_json(Path::new(lc_path))?;
+        plugin_findings.extend(lc_findings);
     }
 
     graph.finalize_links();
@@ -321,6 +330,14 @@ pub fn run_beetle_with_live(
         llms_txt.as_ref(),
     );
     raw_findings.extend(plugin_findings);
+
+    // Enforce canonical DetectionMethod from rules.rs so `--mechanical-only` accurately filters heuristic rules
+    for f in &mut raw_findings {
+        let spec = rules::rule_spec(&f.rule_id);
+        if spec.id != "unknown" {
+            f.detection_method = spec.default_method;
+        }
+    }
 
     // Deduplicate by stable fingerprint
     let mut dedup: BTreeMap<String, Finding> = BTreeMap::new();

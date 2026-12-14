@@ -67,6 +67,7 @@ impl McpSessionCache {
             // Keep readOnlyHint: true truthful in untrusted repos unless plugins are explicitly opted in
             if !allow_plugins {
                 cfg.plugins.clear();
+                cfg.render_cmd = None;
             }
             if let Some(d) = dir {
                 cfg.dir = Some(d.to_string());
@@ -180,6 +181,7 @@ pub fn handle_mcp_request_with_cache(req: &Value, cache: &mut McpSessionCache) -
                                 "base_url": { "type": "string", "description": "Optional canonical base URL" },
                                 "config": { "type": "string", "description": "Optional path to beetle.toml" },
                                 "baseline": { "type": "string", "description": "Optional path to beetle-baseline.json" },
+                                "allow_plugins": { "type": "boolean", "description": "Opt-in to running configured plugins/render_cmd from beetle.toml (default false for read-only safety)" },
                                 "refresh": { "type": "boolean", "description": "Bypass session cache and force a fresh scan" }
                             }
                         }
@@ -326,6 +328,7 @@ fn dispatch_tool(name: &str, args: &Value, cache: &mut McpSessionCache) -> Resul
             let config_path = args.get("config").and_then(|v| v.as_str());
             let mut cfg = BeetleConfig::load(config_path.map(Path::new))?;
             cfg.plugins.clear();
+            cfg.render_cmd = None;
             let allow_localhost = args
                 .get("allow_localhost")
                 .and_then(|v| v.as_bool())

@@ -449,7 +449,7 @@ impl LiveClientPool {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(12))
             .pool_max_idle_per_host(8)
-            .user_agent("BeetleBot/0.2 (+https://github.com/jaindeepak100/beetle)");
+            .user_agent("BeetleBot/0.4 (+https://github.com/jaindeepak100/beetle)");
         if let Some((ref host, addr)) = pinned {
             builder = builder.resolve(host, addr);
         }
@@ -521,11 +521,6 @@ pub fn resolve_and_validate_url(
             return Err(format!("Blocked private/reserved IP (SSRF guard): {ip}"));
         }
         return Ok((parsed, None));
-    }
-
-    if allow_localhost && host == "localhost" {
-        let pinned = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port);
-        return Ok((parsed, Some((host.to_string(), pinned))));
     }
 
     let addrs: Vec<SocketAddr> = (host, port)
@@ -847,14 +842,22 @@ impl PersistentRenderer {
             .and_then(|_| self.stdin.flush())
             .map_err(|e| format!("Renderer `{}` write error: {e}", self.cmd_str))?;
 
-        let mut line = String::new();
-        let n = self
-            .stdout
-            .read_line(&mut line)
+        let mut raw_buf = Vec::new();
+        let max_line = MAX_RESPONSE_BYTES as u64;
+        let mut limited = (&mut self.stdout).take(max_line + 1);
+        let n = limited
+            .read_until(b'\n', &mut raw_buf)
             .map_err(|e| format!("Renderer `{}` read error: {e}", self.cmd_str))?;
         if n == 0 {
             return Err(format!("Renderer `{}` exited unexpectedly", self.cmd_str));
         }
+        if raw_buf.len() > MAX_RESPONSE_BYTES as usize {
+            return Err(format!(
+                "Renderer `{}` output exceeded {} bytes limit",
+                self.cmd_str, MAX_RESPONSE_BYTES
+            ));
+        }
+        let line = String::from_utf8_lossy(&raw_buf).into_owned();
 
         let trimmed = line.trim();
         let html = if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {

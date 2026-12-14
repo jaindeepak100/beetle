@@ -70,6 +70,12 @@ pub struct TextFlags {
     pub placeholder_hrefs: Vec<String>,
     #[serde(default)]
     pub placeholder_content: Vec<String>,
+    #[serde(default)]
+    pub empty_ssr_tables: usize,
+    #[serde(default)]
+    pub duplicate_table_rows: Vec<String>,
+    #[serde(default)]
+    pub duplicate_word_phrases: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +118,8 @@ pub struct RouteNode {
     pub json_ld_blocks: Vec<serde_json::Value>,
     pub json_ld_errors: Vec<String>,
     pub content_hash: String,
+    #[serde(default)]
+    pub body_hash: String,
     pub source_type: SourceType,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_location: Option<SourceLocation>,
@@ -427,6 +435,28 @@ impl SiteGraph {
     }
 
     pub fn apply_contributions(&mut self, contributions: Vec<GraphContribution>) {
+        // Track membership in O(1) to avoid O(n^2) Vec::contains scans on large sites
+        let mut tmpl_routes_seen: BTreeMap<String, std::collections::HashSet<String>> =
+            self.routes_by_template
+                .iter()
+                .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
+                .collect();
+        let mut tmpl_node_seen: BTreeMap<String, std::collections::HashSet<String>> =
+            self.templates
+                .iter()
+                .map(|(k, t)| (k.clone(), t.route_ids.iter().cloned().collect()))
+                .collect();
+        let mut ent_names_seen: BTreeMap<String, std::collections::HashSet<String>> =
+            self.entities
+                .iter()
+                .map(|(k, e)| (k.clone(), e.names.iter().cloned().collect()))
+                .collect();
+        let mut ent_facts_seen: BTreeMap<String, std::collections::HashSet<String>> =
+            self.entities
+                .iter()
+                .map(|(k, e)| (k.clone(), e.fact_ids.iter().cloned().collect()))
+                .collect();
+
         for c in contributions {
             for obs in c.observations {
                 self.observations.entry(obs.id.clone()).or_insert(obs);
@@ -435,35 +465,38 @@ impl SiteGraph {
                 let tid = r.template_id.clone();
                 let rid = r.id.clone();
                 self.routes.entry(rid.clone()).or_insert(r);
-                let list = self.routes_by_template.entry(tid).or_default();
-                if !list.contains(&rid) {
-                    list.push(rid);
+                if tmpl_routes_seen.entry(tid.clone()).or_default().insert(rid.clone()) {
+                    self.routes_by_template.entry(tid).or_default().push(rid);
                 }
             }
             for t in c.templates {
-                let entry = self.templates.entry(t.id.clone()).or_insert_with(|| TemplateNode {
+                let tid = t.id.clone();
+                let entry = self.templates.entry(tid.clone()).or_insert_with(|| TemplateNode {
                     id: t.id.clone(),
                     detection_method: t.detection_method.clone(),
                     structural_signature: t.structural_signature.clone(),
                     route_ids: Vec::new(),
                     confidence: t.confidence,
                 });
+                let seen = tmpl_node_seen.entry(tid).or_default();
                 for rid in t.route_ids {
-                    if !entry.route_ids.contains(&rid) {
+                    if seen.insert(rid.clone()) {
                         entry.route_ids.push(rid);
                     }
                 }
             }
             for e in c.entities {
-                let entry = self.entities.entry(e.id.clone()).or_insert_with(|| EntityNode {
+                let eid = e.id.clone();
+                let entry = self.entities.entry(eid.clone()).or_insert_with(|| EntityNode {
                     id: e.id.clone(),
                     entity_type: e.entity_type.clone(),
                     names: Vec::new(),
                     fact_ids: Vec::new(),
                     relationship_ids: Vec::new(),
                 });
+                let seen = ent_names_seen.entry(eid).or_default();
                 for n in e.names {
-                    if !entry.names.contains(&n) {
+                    if seen.insert(n.clone()) {
                         entry.names.push(n);
                     }
                 }
@@ -503,7 +536,15 @@ impl SiteGraph {
                 );
                 f.id = fid.clone();
                 if let Some(existing) = self.facts.get_mut(&fid) {
-                    for oid in f.observation_ids {
+                    let to_add: Vec<String> = {
+                        let obs_seen: std::collections::HashSet<&str> =
+                            existing.observation_ids.iter().map(|s| s.as_str()).collect();
+                        f.observation_ids
+                            .into_iter()
+                            .filter(|oid| !obs_seen.contains(oid.as_str()))
+                            .collect()
+                    };
+                    for oid in to_add {
                         if !existing.observation_ids.contains(&oid) {
                             existing.observation_ids.push(oid);
                         }
@@ -515,8 +556,8 @@ impl SiteGraph {
                         .entry(eid.clone())
                         .or_default()
                         .push(fid.clone());
-                    if let Some(ent) = self.entities.get_mut(&eid) {
-                        if !ent.fact_ids.contains(&fid) {
+                    if ent_facts_seen.entry(eid.clone()).or_default().insert(fid.clone()) {
+                        if let Some(ent) = self.entities.get_mut(&eid) {
                             ent.fact_ids.push(fid);
                         }
                     }
@@ -544,8 +585,27 @@ impl SiteGraph {
             .collect();
         let mut incoming: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for r in self.routes.values() {
+            let is_dir_index = r
+                .source_location
+                .as_ref()
+                .and_then(|s| s.file.as_deref())
+                .map(|f| f.ends_with("index.html"))
+                .unwrap_or(false);
+            let base_str = if is_dir_index && !r.url.ends_with('/') {
+                format!("{}/", r.url)
+            } else {
+                r.url.clone()
+            };
+            let page_base = url::Url::parse(&base_str)
+                .ok()
+                .or_else(|| url::Url::parse(&self.base_url).ok());
             for href in &r.outgoing_links {
-                let target_path = normalize_route_path(href, &self.base_url);
+                let resolved_href = page_base
+                    .as_ref()
+                    .and_then(|u| u.join(href).ok())
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| href.clone());
+                let target_path = normalize_route_path(&resolved_href, &self.base_url);
                 if let Some(tid) = path_to_id.get(&target_path) {
                     if tid != &r.id {
                         incoming.entry(tid.clone()).or_default().insert(r.id.clone());

@@ -380,7 +380,25 @@ fn check_one(graph: &SiteGraph, inv: &InvariantRule) -> Vec<Finding> {
                 ));
             }
         }
-        _ => {}
+        unknown => {
+            out.push(create_finding(
+                "invariant_violation",
+                crate::ir::Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("inv::unknown_kind::{}::{unknown}", inv.name),
+                format!("Unknown invariant kind `{unknown}` in `{}`", inv.name),
+                format!(
+                    "beetle.toml invariant `{}` specifies unsupported kind `{unknown}`. Supported kinds: min_routes, max_routes, require_route, forbid_route_pattern, require_entity, require_schema, min_entities.",
+                    inv.name
+                ),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Some("Fix the `kind` typo in `beetle.toml` `[[invariants]]`.".to_string()),
+                "beetle:invariants",
+            ));
+        }
     }
 
     out

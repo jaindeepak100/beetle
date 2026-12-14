@@ -32,6 +32,6 @@ Copy-paste `mcp-config.json` and fix-loop prompt for **Claude Code, Cursor, Wind
 Shows how to extract custom facts via CSS selectors, write a custom checker in Node/Python/Go/Bash via stdin/stdout JSON, or attach an optional SPA `--render-cmd` hook.
 
 ## 6. CI/CD Workflow Templates
-- [github-action.yml](./github-action.yml) — Drop-in GitHub Actions SARIF gate using `jaindeepak100/beetle@v0.3.0` (~2s prebuilt binary)
+- [github-action.yml](./github-action.yml) — Drop-in GitHub Actions SARIF gate using `jaindeepak100/beetle@v0.4.0` (~2s prebuilt binary)
 - [ci.yml](./ci.yml) — Rust `cargo test` + release build workflow
 - [release.yml](./release.yml) — 5-platform static `musl`/macOS/Windows release matrix with `checksums.sha256`

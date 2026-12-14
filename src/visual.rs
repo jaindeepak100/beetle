@@ -358,7 +358,14 @@ impl MinimalWsClient {
             } else if len == 127 {
                 let mut b = [0u8; 8];
                 self.stream.read_exact(&mut b).map_err(|e| format!("WS len64: {e}"))?;
-                len = u64::from_be_bytes(b) as usize;
+                let raw_len = u64::from_be_bytes(b);
+                if raw_len > MAX_WS_FRAME_BYTES as u64 {
+                    return Err(format!("WS frame too large: {raw_len} bytes"));
+                }
+                len = raw_len as usize;
+            }
+            if len > MAX_WS_FRAME_BYTES {
+                return Err(format!("WS frame too large: {len} bytes"));
             }
             let mut mask = [0u8; 4];
             if masked {
@@ -377,8 +384,13 @@ impl MinimalWsClient {
                 return Err("CDP WebSocket closed".to_string());
             }
             if opcode == 0x09 {
-                // Ping -> Pong
-                let pong = [0x8A, 0x80, 0, 0, 0, 0];
+                // RFC 6455 §5.5.3: Pong must echo Ping payload (masked from client)
+                let plen = data.len().min(125);
+                let mut pong = Vec::with_capacity(6 + plen);
+                pong.push(0x8A);
+                pong.push(0x80 | (plen as u8));
+                pong.extend_from_slice(&[0u8; 4]);
+                pong.extend_from_slice(&data[..plen]);
                 let _ = self.stream.write_all(&pong);
                 continue;
             }
@@ -391,6 +403,9 @@ impl MinimalWsClient {
         }
     }
 }
+
+const MAX_WS_FRAME_BYTES: usize = 64 * 1024 * 1024;
+static CHROME_PROFILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 struct ChromeGuard {
     child: Child,
@@ -416,7 +431,8 @@ struct CdpClient {
 impl CdpClient {
     fn launch() -> Result<Self, String> {
         let bin = find_chrome_binary()?;
-        let profile_dir = std::env::temp_dir().join(format!("beetle-chrome-{}", std::process::id()));
+        let seq = CHROME_PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let profile_dir = std::env::temp_dir().join(format!("beetle-chrome-{}-{seq}", std::process::id()));
         let _ = fs::create_dir_all(&profile_dir);
 
         let is_shell = bin
@@ -442,11 +458,16 @@ impl CdpClient {
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
 
-        let mut child = cmd
+        let child = cmd
             .spawn()
-            .map_err(|e| format!("Failed spawning Chrome ({}): {e}", bin.display()))?;
+            .map_err(|e| {
+                let _ = fs::remove_dir_all(&profile_dir);
+                format!("Failed spawning Chrome ({}): {e}", bin.display())
+            })?;
+        // Guard immediately so any early `?` kills Chrome and deletes profile_dir
+        let mut chrome_guard = ChromeGuard { child, profile_dir };
 
-        let stderr = child.stderr.take().ok_or("No stderr from Chrome")?;
+        let stderr = chrome_guard.child.stderr.take().ok_or("No stderr from Chrome")?;
         let reader = BufReader::new(stderr);
         let mut debug_port: Option<u16> = None;
         for l in reader.lines().take(60).flatten() {
@@ -494,7 +515,7 @@ impl CdpClient {
             next_id: 1,
             failed_assets: Vec::new(),
             console_errors: Vec::new(),
-            _chrome: ChromeGuard { child, profile_dir },
+            _chrome: chrome_guard,
         };
 
         cdp.send("Page.enable", json!({}))?;
@@ -692,7 +713,7 @@ fn start_local_static_server(dir: &Path) -> Result<StaticServerGuard, String> {
     let _ = listener.set_nonblocking(true);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = stop.clone();
-    let root = dir.to_path_buf();
+    let root = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
 
     thread::spawn(move || {
         while !stop_clone.load(Ordering::Relaxed) {
@@ -713,16 +734,19 @@ fn start_local_static_server(dir: &Path) -> Result<StaticServerGuard, String> {
                     if fp.is_dir() {
                         fp = fp.join("index.html");
                     }
-                    if fp.exists() && fp.is_file() {
-                        if let Ok(body) = fs::read(&fp) {
-                            let hdr = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                mime_for(&fp),
-                                body.len()
-                            );
-                            let _ = stream.write_all(hdr.as_bytes());
-                            let _ = stream.write_all(&body);
-                            continue;
+                    // Security: prevent directory traversal & symlink escapes outside static root
+                    if let Ok(canon_fp) = fs::canonicalize(&fp) {
+                        if canon_fp.starts_with(&root) && canon_fp.is_file() {
+                            if let Ok(body) = fs::read(&canon_fp) {
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    mime_for(&canon_fp),
+                                    body.len()
+                                );
+                                let _ = stream.write_all(hdr.as_bytes());
+                                let _ = stream.write_all(&body);
+                                continue;
+                            }
                         }
                     }
                     let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found");
@@ -791,12 +815,30 @@ pub fn run_native_visual_audit(
     seed_urls: &[String],
     max_routes: usize,
     screenshots_dir: Option<&Path>,
+    allow_localhost: bool,
 ) -> Result<Vec<Finding>, String> {
     let mut server_guard: Option<StaticServerGuard> = None;
     let origin: String;
     let mut queue: VecDeque<String> = VecDeque::new();
 
-    if let Some(dir) = static_dir {
+    if let Some(first) = seed_urls.first() {
+        for u in seed_urls {
+            crate::ingest::assert_safe_url(u, allow_localhost)?;
+        }
+        let parsed = Url::parse(first).map_err(|e| format!("Invalid URL {first}: {e}"))?;
+        origin = match parsed.port() {
+            Some(p) => format!("{}://{}:{p}", parsed.scheme(), parsed.host_str().unwrap_or("")),
+            None => format!("{}://{}", parsed.scheme(), parsed.host_str().unwrap_or("")),
+        };
+        for u in seed_urls {
+            if let Ok(pu) = Url::parse(u) {
+                let p = if pu.path().is_empty() { "/" } else { pu.path() }.to_string();
+                if !queue.contains(&p) {
+                    queue.push_back(p);
+                }
+            }
+        }
+    } else if let Some(dir) = static_dir {
         let srv = start_local_static_server(dir)?;
         origin = srv.origin.clone();
         server_guard = Some(srv);
@@ -817,20 +859,6 @@ pub fn run_native_visual_audit(
         }
         if queue.is_empty() {
             queue.push_back("/".to_string());
-        }
-    } else if let Some(first) = seed_urls.first() {
-        let parsed = Url::parse(first).map_err(|e| format!("Invalid URL {first}: {e}"))?;
-        origin = match parsed.port() {
-            Some(p) => format!("{}://{}:{p}", parsed.scheme(), parsed.host_str().unwrap_or("")),
-            None => format!("{}://{}", parsed.scheme(), parsed.host_str().unwrap_or("")),
-        };
-        for u in seed_urls {
-            if let Ok(pu) = Url::parse(u) {
-                let p = if pu.path().is_empty() { "/" } else { pu.path() }.to_string();
-                if !queue.contains(&p) {
-                    queue.push_back(p);
-                }
-            }
         }
     } else {
         return Err("Provide either a static directory or --url for `beetle visual`.".to_string());
@@ -1109,4 +1137,48 @@ pub fn run_native_visual_audit(
 
     drop(server_guard);
     Ok(findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_server_blocks_directory_traversal_and_serves_valid_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pub_dir = tmp.path().join("public");
+        fs::create_dir_all(&pub_dir).unwrap();
+        fs::write(pub_dir.join("index.html"), "<h1>Safe</h1>").unwrap();
+        fs::write(tmp.path().join("secret.txt"), "TOP_SECRET").unwrap();
+
+        let srv = start_local_static_server(&pub_dir).unwrap();
+        let addr = srv.origin.trim_start_matches("http://");
+
+        // 1. Valid request -> 200 OK
+        let mut s1 = TcpStream::connect(addr).unwrap();
+        s1.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut r1 = String::new();
+        s1.read_to_string(&mut r1).unwrap();
+        assert!(r1.starts_with("HTTP/1.1 200 OK") && r1.contains("<h1>Safe</h1>"));
+
+        // 2. Traversal request -> 404 Not Found
+        let mut s2 = TcpStream::connect(addr).unwrap();
+        s2.write_all(b"GET /../secret.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut r2 = String::new();
+        s2.read_to_string(&mut r2).unwrap();
+        assert!(r2.starts_with("HTTP/1.1 404 Not Found") && !r2.contains("TOP_SECRET"));
+    }
+
+    #[test]
+    fn visual_audit_enforces_ssrf_guard_on_seed_urls() {
+        let err = run_native_visual_audit(
+            None,
+            &["http://169.254.169.254/latest/meta-data/".to_string()],
+            5,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("SSRF") || err.contains("Blocked"), "Unexpected err: {err}");
+    }
 }
