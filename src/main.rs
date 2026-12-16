@@ -386,16 +386,24 @@ fail_on_regression = true
                     if format == "json" {
                         println!("{}", serde_json::to_string_pretty(&rows).unwrap());
                     } else {
+                        let profile = match (!desktop, throttle_4g) {
+                            (true, true) => "Mobile · Slow 4G (1.6 Mbps, 4x CPU)",
+                            (true, false) => "Mobile · Unthrottled (use --throttle-4g for Slow 4G)",
+                            (false, true) => "Desktop · Slow 4G",
+                            (false, false) => "Desktop · Unthrottled",
+                        };
+                        println!("Beetle Speed Check — {profile}");
+                        println!("Measures: Server reply (TTFB) · First paint (FCP) · Main content visible (LCP) · Layout jump (CLS) · Download size\n");
                         println!(
-                            "{:<45} | {:>5} | {:>7} | {:>7} | {:>7} | {:>5} | {:>7} | {}",
-                            "Path", "Score", "TTFB", "FCP", "LCP", "CLS", "Size", "Flags"
+                            "{:<38} | {:>6} | {:>7} | {:>7} | {:>7} | {:>5} | {:>7} | {}",
+                            "Page", "Score", "Server", "1stPnt", "Main", "Jump", "Size", "Status"
                         );
                         println!("{}", "-".repeat(110));
                         for r in &rows {
-                            let flag_s = if r.flags.is_empty() { "OK".to_string() } else { r.flags.join(", ") };
-                            let p = if r.path.len() > 45 { format!("{}…", &r.path[..44]) } else { r.path.clone() };
+                            let flag_s = if r.flags.is_empty() { "Fast (OK)".to_string() } else { r.flags.join(", ") };
+                            let p = if r.path.len() > 38 { format!("{}…", &r.path[..37]) } else { r.path.clone() };
                             println!(
-                                "{:<45} | {:>3}/100 | {:>5.0}ms | {:>5.0}ms | {:>5.0}ms | {:>5.3} | {:>5.0}KB | {}",
+                                "{:<38} | {:>3}/100 | {:>5.0}ms | {:>5.0}ms | {:>5.0}ms | {:>5.3} | {:>5.0}KB | {}",
                                 p, r.speed_score, r.ttfb_ms, r.fcp_ms, r.lcp_ms, r.cls, r.transfer_kb, flag_s
                             );
                         }
