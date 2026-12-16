@@ -210,6 +210,136 @@ pub fn check(
             }
         }
 
+        // 3d. Link-promise vs destination reconciliation (editorial genre & currency metric drift)
+        for (target_path, anchor_text) in &route.outgoing_link_texts {
+            let Some(target) = graph.routes.values().find(|r| r.path == *target_path) else {
+                continue;
+            };
+            let lower_txt = anchor_text.to_lowercase();
+            let target_heading = format!(
+                "{} {}",
+                target.title.as_deref().unwrap_or(""),
+                target.h1s.join(" ")
+            )
+            .to_lowercase();
+
+            // Check A: Editorial genre promise pointing to a generic entity profile route
+            let is_entity_profile = [
+                "/players/",
+                "/users/",
+                "/products/",
+                "/clubs/",
+                "/venues/",
+                "/teams/",
+            ]
+            .iter()
+            .any(|prefix| {
+                target_path.starts_with(prefix)
+                    && !target_path[prefix.len()..].trim_matches('/').is_empty()
+                    && !target_path[prefix.len()..].trim_matches('/').contains('/')
+            });
+            if is_entity_profile {
+                let genre_hit = [
+                    "case study",
+                    "deep dive",
+                    "explainer",
+                    "tutorial",
+                    "methodology",
+                ]
+                .iter()
+                .find(|kw| lower_txt.contains(*kw));
+                if let Some(kw) = genre_hit {
+                    if !target_heading.contains(kw) {
+                        findings.push(create_finding(
+                            "link_promise_mismatch",
+                            Severity::P1,
+                            DetectionMethod::Deterministic,
+                            &format!("{}::promise-genre::{target_path}::{kw}", route.id),
+                            format!(
+                                "Link promise mismatch on {} -> {target_path} (promises \"{kw}\")",
+                                route.path
+                            ),
+                            format!(
+                                "Anchor text \"{anchor_text}\" on {} promises a \"{kw}\", but links to generic entity profile {target_path} (H1: \"{}\").",
+                                route.path,
+                                target.h1s.first().map(|s| s.as_str()).unwrap_or("")
+                            ),
+                            vec![Evidence {
+                                route: Some(route.path.clone()),
+                                selector: Some(format!("a[href='{target_path}']")),
+                                excerpt: Some(anchor_text.clone()),
+                                observed_value: Some(serde_json::json!({
+                                    "target": target_path,
+                                    "promised_genre": kw,
+                                    "target_h1": target.h1s.first(),
+                                })),
+                                source_type: Some(route.source_type),
+                                source_location: route.source_location.clone(),
+                                observation_id: None,
+                            }],
+                            vec![route.path.clone(), target_path.clone()],
+                            vec![],
+                            vec![route.template_id.clone()],
+                            Some(format!(
+                                "Link to a dedicated {kw} page/section, or rewrite the anchor text to accurately describe {target_path}."
+                            )),
+                            "beetle:structural",
+                        ));
+                    }
+                }
+            }
+
+            // Check B: Promised currency figure in anchor text missing from destination page
+            if !target.currency_numbers.is_empty() || !target.numeric_tokens.is_empty() {
+                static CURRENCY_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+                let re = CURRENCY_RE.get_or_init(|| {
+                    regex::Regex::new(r"(?:₹|\$|£|A\$)\s*(\d+(?:\.\d+)?)").expect("valid currency regex")
+                });
+                for cap in re.captures_iter(anchor_text) {
+                    if let Ok(val) = cap[1].parse::<f64>() {
+                        let in_target = target.currency_numbers.iter().any(|n| (*n - val).abs() < 0.015)
+                            || target.numeric_tokens.iter().any(|n| (*n - val).abs() < 0.015);
+                        if val > 0.0 && !in_target {
+                            let raw_tok = cap[0].trim();
+                            findings.push(create_finding(
+                                "link_promise_mismatch",
+                                Severity::P1,
+                                DetectionMethod::Deterministic,
+                                &format!("{}::promise-metric::{target_path}::{raw_tok}", route.id),
+                                format!(
+                                    "Link metric drift on {} -> {target_path} (anchor cites {raw_tok})",
+                                    route.path
+                                ),
+                                format!(
+                                    "Anchor text \"{anchor_text}\" on {} cites {raw_tok}, but {target_path} does not display {val} anywhere on the page.",
+                                    route.path
+                                ),
+                                vec![Evidence {
+                                    route: Some(route.path.clone()),
+                                    selector: Some(format!("a[href='{target_path}']")),
+                                    excerpt: Some(anchor_text.clone()),
+                                    observed_value: Some(serde_json::json!({
+                                        "target": target_path,
+                                        "promised_metric": raw_tok,
+                                    })),
+                                    source_type: Some(route.source_type),
+                                    source_location: route.source_location.clone(),
+                                    observation_id: None,
+                                }],
+                                vec![route.path.clone(), target_path.clone()],
+                                vec![],
+                                vec![route.template_id.clone()],
+                                Some(format!(
+                                    "Reconcile the cited figure ({raw_tok}) with the live value on {target_path} or regenerate stale cards."
+                                )),
+                                "beetle:structural",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         // 4. Native HTML duplicate ID check (replaces html-validate no-dup-id!)
         if !route.text_flags.duplicate_html_ids.is_empty() {
             findings.push(create_finding(

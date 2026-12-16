@@ -84,7 +84,8 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
         "broken_internal_link"
         | "http_error_status"
         | "broken_fragment_anchor"
-        | "broken_static_asset" => RuleSpec {
+        | "broken_static_asset"
+        | "link_promise_mismatch" => RuleSpec {
             id: "broken_link_or_asset",
             category: "Broken Links, Anchors & Static Assets",
             impact: "Broken internal links, missing #fragment targets, missing static assets, and 4xx/5xx pages frustrate visitors, leak internal PageRank, and waste search crawl budget.",
@@ -117,6 +118,20 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
             category: "Unfinished Design & LLM Breadcrumbs",
             impact: "Leftover Lorem ipsum, TODO/FIXME markers, or dummy contact details make a live site look unfinished and erode trust.",
             default_method: DetectionMethod::Heuristic,
+            always_non_suppressible: false,
+        },
+        "zero_currency_placeholder_leak" => RuleSpec {
+            id: "zero_currency_placeholder_leak",
+            category: "Unfinished Design & LLM Breadcrumbs",
+            impact: "Visible $0.00 / ₹0.00 / €0.00 / £0.00 placeholders expose missing pricing or valuation data to visitors and search engines.",
+            default_method: DetectionMethod::Deterministic,
+            always_non_suppressible: false,
+        },
+        "shared_stylesheet_drift" => RuleSpec {
+            id: "shared_stylesheet_drift",
+            category: "Design System & Shared Chrome Consistency",
+            impact: "A route omitted the site's dominant shared stylesheet, causing visual drift, broken theme tokens, or reinvented styling.",
+            default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },
         "html_duplicate_id" => RuleSpec {

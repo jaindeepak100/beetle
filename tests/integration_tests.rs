@@ -1390,3 +1390,42 @@ fn product_critic_live_http_x_robots_tag_and_cli_binary_llm_format() {
     assert!(stdout.contains("BEETLE status=FAIL"), "stdout was: {stdout}");
     assert!(stdout.contains("broken_internal_link"), "stdout was: {stdout}");
 }
+
+#[test]
+fn detects_zero_currency_placeholder_and_shared_stylesheet_drift() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("dist");
+    fs::create_dir_all(&pub_dir).unwrap();
+    fs::write(pub_dir.join("core.css"), "body { color: #111; }").unwrap();
+
+    // 5 normal routes loading /core.css + 1 rogue route omitting /core.css and leaking ₹0.00 Cr
+    for name in ["index.html", "a.html", "b.html", "c.html", "d.html"] {
+        fs::write(
+            pub_dir.join(name),
+            r#"<!doctype html><html><head><title>Page</title><link rel="stylesheet" href="/core.css?v=3" /></head><body><main><h1>OK</h1><p>Price: $19.99</p></main></body></html>"#,
+        )
+        .unwrap();
+    }
+    fs::write(
+        pub_dir.join("rogue.html"),
+        r#"<!doctype html><html><head><title>Rogue</title><style>body{color:red}</style></head><body><main><h1>Rogue</h1><p>Estimate: ₹0.00 Cr</p></main></body></html>"#,
+    )
+    .unwrap();
+
+    let cfg = BeetleConfig {
+        base_url: "https://drift.test".to_string(),
+        dir: Some(pub_dir.to_string_lossy().to_string()),
+        ..Default::default()
+    };
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(
+        res.report.findings.iter().any(|f| f.rule_id == "zero_currency_placeholder_leak" && f.affected_routes.iter().any(|r| r.contains("rogue"))),
+        "Expected zero_currency_placeholder_leak on /rogue, got: {:?}",
+        res.report.findings.iter().map(|f| (&f.rule_id, &f.affected_routes)).collect::<Vec<_>>()
+    );
+    assert!(
+        res.report.findings.iter().any(|f| f.rule_id == "shared_stylesheet_drift" && f.affected_routes.iter().any(|r| r.contains("rogue"))),
+        "Expected shared_stylesheet_drift on /rogue, got: {:?}",
+        res.report.findings.iter().map(|f| (&f.rule_id, &f.affected_routes)).collect::<Vec<_>>()
+    );
+}

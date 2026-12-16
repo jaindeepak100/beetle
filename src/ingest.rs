@@ -843,7 +843,7 @@ impl PersistentRenderer {
             .map_err(|e| format!("Renderer `{}` write error: {e}", self.cmd_str))?;
 
         let mut raw_buf = Vec::new();
-        let max_line = MAX_RESPONSE_BYTES as u64;
+        let max_line = MAX_RESPONSE_BYTES;
         let mut limited = (&mut self.stdout).take(max_line + 1);
         let n = limited
             .read_until(b'\n', &mut raw_buf)

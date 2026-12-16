@@ -10,7 +10,9 @@ fn is_noindex(robots: Option<&str>) -> bool {
 pub fn check(graph: &SiteGraph) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut nav_freq: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut css_freq: BTreeMap<&str, usize> = BTreeMap::new();
     let mut total_with_footer = 0usize;
+    let mut total_indexable = 0usize;
 
     for r in graph.routes.values() {
         if !r.nav_signature.is_empty() {
@@ -19,7 +21,24 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
         if !r.footer_signature.is_empty() {
             total_with_footer += 1;
         }
+        if !is_noindex(r.robots.as_deref()) {
+            total_indexable += 1;
+            for asset in &r.local_assets {
+                if asset.ends_with(".css") {
+                    *css_freq.entry(asset.as_str()).or_insert(0) += 1;
+                }
+            }
+        }
     }
+
+    let (dom_css, dom_css_cnt) = css_freq
+        .iter()
+        .max_by_key(|(_, &c)| c)
+        .map(|(&s, &c)| (s, c))
+        .unwrap_or(("", 0));
+    let check_shared_css = total_indexable >= 5
+        && !dom_css.is_empty()
+        && (dom_css_cnt as f64 / total_indexable as f64) >= 0.70;
 
     let total_routes = graph.routes.len();
     let expect_footer = total_routes >= 5 && (total_with_footer as f64 / total_routes as f64) >= 0.7;
@@ -111,6 +130,70 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
                 vec![],
                 vec![r.template_id.clone()],
                 Some("Render the shared footer component consistently across all indexable routes.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !f.zero_currency_leaks.is_empty() {
+            findings.push(create_finding(
+                "zero_currency_placeholder_leak",
+                Severity::P1,
+                DetectionMethod::Deterministic,
+                &format!("zero_currency::{}", r.id),
+                format!(
+                    "Zero-currency placeholder leaked on {}: {}",
+                    r.path,
+                    f.zero_currency_leaks.join(", ")
+                ),
+                format!(
+                    "Route {} renders zero-valued currency placeholder(s) ({}) in visible text, indicating missing pricing or valuation data.",
+                    r.path,
+                    f.zero_currency_leaks.join(", ")
+                ),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("body".to_string()),
+                    excerpt: Some(f.zero_currency_leaks.join(", ")),
+                    observed_value: Some(serde_json::json!(f.zero_currency_leaks)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Suppress zero-valued currency strings when a price or valuation is unavailable (render an explicit status label or dash instead).".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if check_shared_css && !noindex && !r.local_assets.iter().any(|a| a == dom_css) {
+            findings.push(create_finding(
+                "shared_stylesheet_drift",
+                Severity::P1,
+                DetectionMethod::Deterministic,
+                &format!("shared_css::{}", r.id),
+                format!(
+                    "Route {} omits shared stylesheet {}",
+                    r.path, dom_css
+                ),
+                format!(
+                    "{} of {} indexable routes load shared stylesheet {}, but {} does not include it.",
+                    dom_css_cnt, total_indexable, dom_css, r.path
+                ),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("link[rel=\"stylesheet\"]".to_string()),
+                    excerpt: Some(dom_css.to_string()),
+                    observed_value: Some(serde_json::json!(r.local_assets)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some(format!("Load the site's shared stylesheet ({}) in this route's layout instead of hand-coding isolated styles.", dom_css)),
                 "beetle:template",
             ));
         }

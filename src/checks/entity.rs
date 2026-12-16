@@ -164,6 +164,13 @@ pub fn check(graph: &SiteGraph, config: &BeetleConfig) -> Vec<Finding> {
                 float_counts.entry(key).or_default().push(r.path.clone());
             }
         }
+        // Skip collection / category-filter templates where shared top entities legitimately appear across slices
+        let is_collection_tmpl = ["auctions/", "lists/", "tags/", "categories/", "collections/"]
+            .iter()
+            .any(|seg| tmpl.id.contains(seg));
+        if is_collection_tmpl {
+            continue;
+        }
         for (val_str, paths) in float_counts {
             let ratio = paths.len() as f64 / routes.len() as f64;
             if paths.len() >= 5 && ratio >= 0.35 {

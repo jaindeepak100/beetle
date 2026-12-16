@@ -78,6 +78,9 @@ static RE_GRAMMAR: Lazy<Regex> = Lazy::new(|| {
 static RE_PLACEHOLDER_COPY: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\b(?:lorem\s+ipsum|dolor\s+sit\s+amet|todo:|fixme:|coming\s+soon|your-domain\.com|your-email@example\.com|hello@example\.com|john\s+doe)\b").unwrap()
 });
+static RE_ZERO_CURRENCY: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?:[\$€£₹])\s*0\.00(?:\s*(?:Cr|L|M|K|B|bn|mn)\b)?").unwrap()
+});
 static RE_HEX_COLOR: Lazy<Regex> = Lazy::new(|| Regex::new(r"#[0-9a-fA-F]{6}\b").unwrap());
 static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b\d+\.\d{1,2}\b").unwrap());
 static RE_NUM: Lazy<Regex> = Lazy::new(|| Regex::new(r"-?\d+(?:\.\d+)?").unwrap());
@@ -618,6 +621,8 @@ pub fn extract_page_compiled(
     // Outgoing internal links + #fragment anchors + LLM placeholder href breadcrumbs
     let mut outgoing_links = BTreeSet::new();
     let mut outgoing_anchors = BTreeSet::new();
+    let mut outgoing_link_texts: Vec<(String, String)> = Vec::new();
+    let mut seen_link_texts: BTreeSet<(String, String)> = BTreeSet::new();
     let mut placeholder_hrefs_set = BTreeSet::new();
     let base_is_local = config.base_url.contains("://localhost")
         || config.base_url.contains("://127.0.0.1");
@@ -664,11 +669,24 @@ pub fn extract_page_compiled(
                             p.push('?');
                             p.push_str(q);
                         }
+                        let target_path =
+                            normalize_route_path(resolved.path(), &config.base_url);
                         outgoing_links.insert(p);
+                        let atxt: String = el
+                            .text()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if atxt.len() >= 15 && atxt.len() <= 240 {
+                            let pair = (target_path.clone(), atxt);
+                            if seen_link_texts.insert(pair.clone()) {
+                                outgoing_link_texts.push(pair);
+                            }
+                        }
                         if let Some(frag) = resolved.fragment() {
                             if !frag.is_empty() {
-                                let target_path =
-                                    normalize_route_path(resolved.path(), &config.base_url);
                                 outgoing_anchors.insert((target_path, frag.to_string()));
                             }
                         }
@@ -863,24 +881,37 @@ pub fn extract_page_compiled(
     let body_hash = stable_hash(&visible_text);
     let word_count = visible_text.split_whitespace().count();
 
-    // Adjacent repeated word / 2-word phrase typos (e.g. "stadium stadium", "India won India won")
+    // Adjacent repeated word / 2-word phrase typos inside prose blocks (avoids false positives across adjacent <td>/<span> cells)
     let mut duplicate_word_phrases_set = BTreeSet::new();
-    let words: Vec<&str> = visible_text.split_whitespace().collect();
-    for i in 0..words.len() {
-        let w1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        if w1.len() >= 3 && i + 1 < words.len() {
-            let w2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            if w1 == w2 && w1.chars().all(|c| c.is_alphabetic()) {
-                duplicate_word_phrases_set.insert(format!("{w1} {w2}"));
+    static SEL_PROSE_DUP: std::sync::OnceLock<Selector> = std::sync::OnceLock::new();
+    let sel_prose = SEL_PROSE_DUP.get_or_init(|| {
+        Selector::parse("p, li, h1, h2, h3, h4, figcaption").expect("valid prose selector")
+    });
+    for el in doc.select(sel_prose) {
+        let block_txt: String = el.text().collect::<Vec<_>>().join(" ");
+        let words: Vec<&str> = block_txt.split_whitespace().collect();
+        for i in 0..words.len() {
+            let w1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            if w1.len() >= 3 && i + 1 < words.len() {
+                let w2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+                if w1 == w2 && w1.chars().all(|c| c.is_alphabetic()) {
+                    duplicate_word_phrases_set.insert(format!("{w1} {w2}"));
+                }
             }
-        }
-        if i + 3 < words.len() {
-            let a = words[i].to_lowercase();
-            let b = words[i + 1].to_lowercase();
-            let c = words[i + 2].to_lowercase();
-            let d = words[i + 3].to_lowercase();
-            if a.len() >= 3 && b.len() >= 3 && a == c && b == d && a.chars().all(|ch| ch.is_alphabetic()) && b.chars().all(|ch| ch.is_alphabetic()) {
-                duplicate_word_phrases_set.insert(format!("{a} {b} {c} {d}"));
+            if i + 3 < words.len() {
+                let a = words[i].to_lowercase();
+                let b = words[i + 1].to_lowercase();
+                let c = words[i + 2].to_lowercase();
+                let d = words[i + 3].to_lowercase();
+                if a.len() >= 3
+                    && b.len() >= 3
+                    && a == c
+                    && b == d
+                    && a.chars().all(|ch| ch.is_alphabetic())
+                    && b.chars().all(|ch| ch.is_alphabetic())
+                {
+                    duplicate_word_phrases_set.insert(format!("{a} {b} {c} {d}"));
+                }
             }
         }
     }
@@ -909,6 +940,13 @@ pub fn extract_page_compiled(
 
     let placeholder_hrefs: Vec<String> = placeholder_hrefs_set.into_iter().take(8).collect();
     let placeholder_content: Vec<String> = RE_PLACEHOLDER_COPY
+        .find_iter(&visible_text)
+        .map(|m| m.as_str().to_string())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(5)
+        .collect();
+    let zero_currency_leaks: Vec<String> = RE_ZERO_CURRENCY
         .find_iter(&visible_text)
         .map(|m| m.as_str().to_string())
         .collect::<BTreeSet<_>>()
@@ -1093,6 +1131,20 @@ pub fn extract_page_compiled(
             incoming_links: Vec::new(),
             anchor_ids: seen_ids.into_iter().collect(),
             outgoing_anchors: outgoing_anchors.into_iter().collect(),
+            outgoing_link_texts,
+            currency_numbers: {
+                static PAGE_CURR_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+                let re = PAGE_CURR_RE.get_or_init(|| {
+                    regex::Regex::new(r"(?:₹|\$|£|A\$)\s*(\d+(?:\.\d+)?)").expect("valid currency regex")
+                });
+                let mut nums = Vec::new();
+                for cap in re.captures_iter(&visible_text) {
+                    if let Ok(v) = cap[1].parse::<f64>() {
+                        nums.push(v);
+                    }
+                }
+                nums
+            },
             local_assets: local_assets.into_iter().collect(),
             nav_signature: nav_sig.join("|"),
             footer_signature: footer_sig.join("|"),
@@ -1126,6 +1178,7 @@ pub fn extract_page_compiled(
                 empty_ssr_tables,
                 duplicate_table_rows,
                 duplicate_word_phrases,
+                zero_currency_leaks,
             },
         }],
         ..Default::default()
