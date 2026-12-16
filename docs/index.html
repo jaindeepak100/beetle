@@ -19,7 +19,7 @@
     "alternateName": ["beetle-site"],
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS, Linux, Windows",
-    "softwareVersion": "0.5.0",
+    "softwareVersion": "0.5.1",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://jaindeepak100.github.io/beetle/",
     "codeRepository": "https://github.com/jaindeepak100/beetle",
@@ -61,19 +61,19 @@
 </head>
 <body>
   <main class="wrap">
-    <span class="pill">MIT Open Source · v0.5.0 · Single Rust Binary</span>
+    <span class="pill">MIT Open Source · v0.5.1 · Single Rust Binary</span>
     <h1><span>Beetle</span> — Catch broken websites before you ship.</h1>
     <p class="lead">Point Beetle at your build folder or live URL. In under a second, it finds broken links, pages that contradict each other, stale CSS versions, missing dark mode, empty tables, dead buttons, and slow mobile Core Web Vitals — with zero Node.js and zero Playwright.</p>
 
     <div class="cta">
       <a class="btn primary" href="https://github.com/jaindeepak100/beetle">View on GitHub</a>
-      <a class="btn secondary" href="https://github.com/jaindeepak100/beetle/releases/tag/v0.5.0">Download v0.5.0</a>
+      <a class="btn secondary" href="https://github.com/jaindeepak100/beetle/releases/tag/v0.5.1">Download v0.5.1</a>
       <a class="btn secondary" href="./llms.txt">llms.txt</a>
     </div>
 
     <h2>1. Scan your whole site before deploy</h2>
     <p class="sub">Beetle reads 2,500+ static pages in under a second and groups repeated errors by template instead of flooding your terminal.</p>
-    <pre><code><span class="c-dim">$</span> beetle fast ./public --base-url https://yoursite.com
+    <pre><code><span class="c-dim">$</span> beetle fast ./public --base-url https://yoursite.com --format llm
 
 <span class="c-err">BEETLE status=FAIL</span> routes=2880 duration_ms=844 active=14
 
@@ -91,7 +91,7 @@
 
     <h2>2. Measure real mobile speed (no Lighthouse / Node.js)</h2>
     <p class="sub">Beetle talks directly to Chrome from Rust and prints TTFB, FCP, LCP, CLS, payload size, and render-blocking flags.</p>
-    <pre><code><span class="c-dim">$</span> beetle perf https://yoursite.com/ https://yoursite.com/pricing
+    <pre><code><span class="c-dim">$</span> beetle perf --throttle-4g https://yoursite.com/ https://yoursite.com/pricing
 
 Path      | Score  |  TTFB |    FCP |    LCP |   CLS |   Size | Flags
 --------------------------------------------------------------------------------
@@ -109,7 +109,7 @@ Path      | Score  |  TTFB |    FCP |    LCP |   CLS |   Size | Flags
     <h2>How Beetle Compares</h2>
     <table>
       <thead>
-        <tr><th>What you need</th><th>Beetle v0.5.0</th><th>Lighthouse</th><th>Screaming Frog</th><th>Link Checkers</th></tr>
+        <tr><th>What you need</th><th>Beetle v0.5.1</th><th>Lighthouse</th><th>Screaming Frog</th><th>Link Checkers</th></tr>
       </thead>
       <tbody>
         <tr><td>2,500+ pages before deploy</td><td><strong>&lt; 1 second</strong></td><td>Minutes</td><td>Minutes</td><td>2–5s (links only)</td></tr>
@@ -130,7 +130,7 @@ beetle mcp  <span class="c-dim"># connect to Claude Code, Cursor, Windsurf, or A
 
     <footer>
       <span>MIT License — Copyright (c) 2026 Deepak Jain</span>
-      <span><a href="https://github.com/jaindeepak100/beetle">GitHub</a> · <a href="https://github.com/jaindeepak100/beetle/releases/tag/v0.5.0">v0.5.0 Release</a> · <a href="https://github.com/jaindeepak100/beetle/blob/main/docs/agent-integration.md">MCP Guide</a></span>
+      <span><a href="https://github.com/jaindeepak100/beetle">GitHub</a> · <a href="https://github.com/jaindeepak100/beetle/releases/tag/v0.5.1">v0.5.1 Release</a> · <a href="https://github.com/jaindeepak100/beetle/blob/main/docs/agent-integration.md">MCP Guide</a></span>
     </footer>
   </main>
 </body>

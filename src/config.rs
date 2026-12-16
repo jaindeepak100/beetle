@@ -139,6 +139,8 @@ pub struct BeetleConfig {
     pub invariants: Vec<InvariantRule>,
     #[serde(default)]
     pub plugins: Vec<String>,
+    #[serde(skip)]
+    pub allow_plugins: bool,
     pub librecrawl_json_path: Option<String>,
     #[serde(default)]
     pub render_cmd: Option<String>,
@@ -166,6 +168,7 @@ impl Default for BeetleConfig {
             baseline_path: Some("./beetle-baseline.json".to_string()),
             max_pages: default_max_pages(),
             allow_localhost: false,
+            allow_plugins: true,
             numeric_tolerance: default_tolerance(),
             relative_tolerance_pct: 0.0,
             unit_conversions: BTreeMap::new(),

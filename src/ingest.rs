@@ -449,7 +449,7 @@ impl LiveClientPool {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(12))
             .pool_max_idle_per_host(8)
-            .user_agent("BeetleBot/0.4 (+https://github.com/jaindeepak100/beetle)");
+            .user_agent("BeetleBot/0.5 (+https://github.com/jaindeepak100/beetle)");
         if let Some((ref host, addr)) = pinned {
             builder = builder.resolve(host, addr);
         }

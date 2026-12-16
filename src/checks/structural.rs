@@ -42,6 +42,12 @@ pub fn check(
         .map(|r| (r.path.clone(), r.anchor_ids.iter().cloned().collect()))
         .collect();
 
+    let route_by_path_fast: BTreeMap<&str, &crate::ir::RouteNode> = graph
+        .routes
+        .values()
+        .map(|r| (r.path.as_str(), r))
+        .collect();
+
     for route in graph.routes.values() {
         let noindex = is_noindex(route.robots.as_deref());
 
@@ -212,7 +218,7 @@ pub fn check(
 
         // 3d. Link-promise vs destination reconciliation (editorial genre & currency metric drift)
         for (target_path, anchor_text) in &route.outgoing_link_texts {
-            let Some(target) = graph.routes.values().find(|r| r.path == *target_path) else {
+            let Some(&target) = route_by_path_fast.get(target_path.as_str()) else {
                 continue;
             };
             let lower_txt = anchor_text.to_lowercase();
@@ -225,12 +231,11 @@ pub fn check(
 
             // Check A: Editorial genre promise pointing to a generic entity profile route
             let is_entity_profile = [
-                "/players/",
                 "/users/",
                 "/products/",
-                "/clubs/",
-                "/venues/",
-                "/teams/",
+                "/profiles/",
+                "/items/",
+                "/orgs/",
             ]
             .iter()
             .any(|prefix| {
@@ -293,10 +298,10 @@ pub fn check(
             if !target.currency_numbers.is_empty() || !target.numeric_tokens.is_empty() {
                 static CURRENCY_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
                 let re = CURRENCY_RE.get_or_init(|| {
-                    regex::Regex::new(r"(?:₹|\$|£|A\$)\s*(\d+(?:\.\d+)?)").expect("valid currency regex")
+                    regex::Regex::new(r"(?:₹|\$|€|£|A\$)\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)").expect("valid currency regex")
                 });
                 for cap in re.captures_iter(anchor_text) {
-                    if let Ok(val) = cap[1].parse::<f64>() {
+                    if let Ok(val) = cap[1].replace(',', "").parse::<f64>() {
                         let in_target = target.currency_numbers.iter().any(|n| (*n - val).abs() < 0.015)
                             || target.numeric_tokens.iter().any(|n| (*n - val).abs() < 0.015);
                         if val > 0.0 && !in_target {
@@ -1090,6 +1095,10 @@ pub fn check(
                 for entry in entries.flatten() {
                     let path = entry.path();
                     if path.is_dir() {
+                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        if matches!(name, ".git" | "node_modules" | "target" | ".next" | ".nuxt") {
+                            continue;
+                        }
                         stack.push(path);
                     } else if path
                         .extension()

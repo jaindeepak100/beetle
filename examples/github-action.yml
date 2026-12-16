@@ -18,7 +18,7 @@ jobs:
         run: npm ci && npm run build
 
       - name: Run Beetle Integrity Gate (SARIF, ~2s prebuilt binary)
-        uses: jaindeepak100/beetle@v0.4.0
+        uses: jaindeepak100/beetle@v0.5.1
         with:
           dir: ./dist
           base-url: https://example.com

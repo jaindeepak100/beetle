@@ -192,10 +192,16 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
         "homepage_soft_404"
         | "unstyled_shared_chrome"
         | "missing_shared_footer"
-        | "nav_set_divergence"
         | "template_artifact_leak"
+        | "empty_ssr_table" => RuleSpec {
+            id: "template_structural_integrity",
+            category: "Template, Layout & Visual Integrity",
+            impact: "Soft-404 fallbacks, unstyled nav bars, unresolved template leaks, or empty SSR tables immediately break user trust.",
+            default_method: DetectionMethod::Deterministic,
+            always_non_suppressible: false,
+        },
+        "nav_set_divergence"
         | "ssr_empty_state_leak"
-        | "empty_ssr_table"
         | "duplicate_table_rows"
         | "thin_content_page"
         | "color_token_sprawl"

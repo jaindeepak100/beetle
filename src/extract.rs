@@ -73,16 +73,16 @@ static RE_BROKEN_ORDINAL: Lazy<Regex> = Lazy::new(|| {
 static RE_CURRENCY_SIGN: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?:₹|\$|€|£)-\d+(?:\.\d+)?").unwrap());
 static RE_GRAMMAR: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\b1\s+(?:items|products|results|reviews|entries|posts|centuries|sixes|fours|wickets|matches|awards|goals|wins)\b").unwrap()
+    Regex::new(r"(?i)\b1\s+(?:items|products|results|reviews|entries|posts|records|pages|files|errors|warnings|users|events)\b").unwrap()
 });
 static RE_PLACEHOLDER_COPY: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\b(?:lorem\s+ipsum|dolor\s+sit\s+amet|todo:|fixme:|coming\s+soon|your-domain\.com|your-email@example\.com|hello@example\.com|john\s+doe)\b").unwrap()
 });
 static RE_ZERO_CURRENCY: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?:[\$€£₹])\s*0\.00(?:\s*(?:Cr|L|M|K|B|bn|mn)\b)?").unwrap()
+    Regex::new(r"(?:[\$€£₹])\s*0\.00(?:\s*(?:M|K|B|bn|mn)\b)?").unwrap()
 });
 static RE_TOFU_ICON: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"class="[^"]*(?:icon|badge-ico)[^"]*"[^>]*>\s*([✦⌁⚖⚑⌂⇄★▣◈❖⌘⌥⇧])\s*<"#).unwrap()
+    Regex::new(r#"class="[^"]*icon[^"]*"[^>]*>\s*([✦⌁⚖⚑⌂⇄▣◈❖⌘⌥⇧])\s*<"#).unwrap()
 });
 static RE_HEX_COLOR: Lazy<Regex> = Lazy::new(|| Regex::new(r"#[0-9a-fA-F]{6}\b").unwrap());
 static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b\d+\.\d{1,2}\b").unwrap());

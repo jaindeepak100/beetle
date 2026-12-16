@@ -282,24 +282,37 @@ pub fn run_beetle_with_live(
 
     // Run universal stdin/stdout external domain plugins (Python / Node / Go / Bash)
     let mut plugin_findings: Vec<Finding> = Vec::new();
-    for cmd in &effective_config.plugins {
-        match run_external_plugin(cmd, effective_config.dir.as_deref(), &effective_config.base_url) {
-            Ok(out) => {
-                if !out.contributions.is_empty() {
-                    graph.apply_contributions(out.contributions);
+    let plugins_allowed = effective_config.allow_plugins
+        || std::env::var("BEETLE_ALLOW_PLUGINS").ok().as_deref() == Some("1");
+    if !effective_config.plugins.is_empty() && !plugins_allowed {
+        eprintln!(
+            "[beetle security] Skipping {} plugin(s) from beetle.toml (set BEETLE_ALLOW_PLUGINS=1 to trust and execute external plugins).",
+            effective_config.plugins.len()
+        );
+    } else {
+        for cmd in &effective_config.plugins {
+            match run_external_plugin(cmd, effective_config.dir.as_deref(), &effective_config.base_url) {
+                Ok(out) => {
+                    if !out.contributions.is_empty() {
+                        graph.apply_contributions(out.contributions);
+                    }
+                    plugin_findings.extend(out.findings);
                 }
-                plugin_findings.extend(out.findings);
-            }
-            Err(err) => {
-                eprintln!("[beetle plugin warning] {err}");
+                Err(err) => {
+                    eprintln!("[beetle plugin warning] {err}");
+                }
             }
         }
     }
 
     // Native pure-Rust CDP visual & runtime audit when mode == "visual" (zero Node.js / Playwright!)
-    // Runs even when domain `plugins = [...]` are configured in beetle.toml, unless `--visual-cmd` overrides it.
+    // Cap default visual crawl to 25 routes so `beetle visual ./public` never hangs for hours on large sites.
     if mode == "visual" && !live_opts.skip_native_visual {
-        let max_visual_routes = effective_config.max_pages.max(1);
+        let max_visual_routes = if effective_config.max_pages == 5000 {
+            25
+        } else {
+            effective_config.max_pages.max(1)
+        };
         match visual::run_native_visual_audit(
             static_root_buf.as_deref(),
             live_urls,
@@ -331,10 +344,10 @@ pub fn run_beetle_with_live(
     );
     raw_findings.extend(plugin_findings);
 
-    // Enforce canonical DetectionMethod from rules.rs so `--mechanical-only` accurately filters heuristic rules
+    // Enforce canonical DetectionMethod from rules.rs for built-in rules (preserving custom plugin methods)
     for f in &mut raw_findings {
         let spec = rules::rule_spec(&f.rule_id);
-        if spec.id != "unknown" {
+        if spec.id != "general" {
             f.detection_method = spec.default_method;
         }
     }

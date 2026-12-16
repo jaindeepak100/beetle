@@ -1,4 +1,4 @@
-# Beetle (v0.5.0) — Catch Broken Websites Before You Ship
+# Beetle (v0.5.1) — Catch Broken Websites Before You Ship
 
 > Fast, single-binary Rust CLI (MIT) that checks websites before deploy for broken links, cross-page factual contradictions, CSS/dark-mode drift, empty tables, dead buttons, and mobile Core Web Vitals — with zero Node.js and zero Playwright.
 

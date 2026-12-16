@@ -88,6 +88,9 @@ enum Commands {
         /// Use desktop viewport (1280x800) instead of mobile (390x844)
         #[arg(long)]
         desktop: bool,
+        /// Emulate Slow-4G network (1.6 Mbps, 150ms RTT) + 4x CPU throttling
+        #[arg(long)]
+        throttle_4g: bool,
         #[arg(long)]
         allow_localhost: bool,
         /// Output format: text or json
@@ -368,6 +371,7 @@ fail_on_regression = true
         Commands::Perf {
             urls,
             desktop,
+            throttle_4g,
             allow_localhost,
             format,
         } => {
@@ -377,7 +381,7 @@ fail_on_regression = true
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            match beetle_site::visual::run_native_perf_audit(&expanded, !desktop, allow_localhost) {
+            match beetle_site::visual::run_native_perf_audit(&expanded, !desktop, throttle_4g, allow_localhost) {
                 Ok(rows) => {
                     if format == "json" {
                         println!("{}", serde_json::to_string_pretty(&rows).unwrap());

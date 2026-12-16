@@ -48,9 +48,16 @@ impl McpSessionCache {
             return Err("Provide either `dir` (static build directory) or `url` (live / localhost dev server URL).".to_string());
         }
 
+        let dir_mtime = dir
+            .and_then(|d| std::fs::metadata(d).ok())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let cache_key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:?}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}",
             dir.unwrap_or(""),
+            dir_mtime,
             url_arg.unwrap_or(""),
             base_url.unwrap_or(""),
             config_path.unwrap_or(""),
@@ -90,12 +97,7 @@ impl McpSessionCache {
                         cfg.base_url = origin;
                     }
                 }
-                let is_local = urls.iter().any(|u| {
-                    u.contains("://localhost")
-                        || u.contains("://127.0.0.1")
-                        || u.contains("://[::1]")
-                });
-                cfg.allow_localhost = allow_localhost_arg.unwrap_or(is_local);
+                cfg.allow_localhost = allow_localhost_arg.unwrap_or(false);
                 run_beetle_with_live(
                     "live",
                     &cfg,
@@ -232,6 +234,21 @@ pub fn handle_mcp_request_with_cache(req: &Value, cache: &mut McpSessionCache) -
                             },
                             "required": ["reference", "candidate"]
                         }
+                    },
+                    {
+                        "name": "beetle_perf",
+                        "description": "Measure Core Web Vitals (TTFB, FCP, LCP, CLS, Transfer KB, 0-100 Speed Score) on one or more URLs via native Chrome CDP.",
+                        "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true },
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "urls": { "type": "array", "items": { "type": "string" }, "description": "List of URLs to benchmark" },
+                                "desktop": { "type": "boolean", "description": "Use desktop viewport (1280x800) instead of mobile (390x844)" },
+                                "throttle_4g": { "type": "boolean", "description": "Emulate Slow-4G network + 4x CPU throttling" },
+                                "allow_localhost": { "type": "boolean", "description": "Explicitly allow localhost URLs" }
+                            },
+                            "required": ["urls"]
+                        }
                     }
                 ]
             }
@@ -347,6 +364,23 @@ fn dispatch_tool(name: &str, args: &Value, cache: &mut McpSessionCache) -> Resul
             };
             let diff_res = run_beetle_diff(reference, candidate, &cfg, &opts)?;
             serde_json::to_string_pretty(&diff_res).map_err(|e| e.to_string())
+        }
+        "beetle_perf" => {
+            let urls: Vec<String> = args
+                .get("urls")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let desktop = args.get("desktop").and_then(|v| v.as_bool()).unwrap_or(false);
+            let throttle_4g = args.get("throttle_4g").and_then(|v| v.as_bool()).unwrap_or(false);
+            let allow_localhost = args.get("allow_localhost").and_then(|v| v.as_bool()).unwrap_or(false);
+            let rows = crate::visual::run_native_perf_audit(&urls, !desktop, throttle_4g, allow_localhost)?;
+            serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())
         }
         _ => Err(format!("Unknown MCP tool: {name}")),
     }

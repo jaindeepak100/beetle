@@ -444,6 +444,9 @@ impl CdpClient {
         if !is_shell {
             cmd.arg("--headless=new");
         }
+        if std::env::var("CI").is_ok() {
+            cmd.args(["--no-sandbox", "--disable-dev-shm-usage"]);
+        }
         cmd.args([
             "--remote-debugging-port=0",
             "--no-first-run",
@@ -468,20 +471,26 @@ impl CdpClient {
         let mut chrome_guard = ChromeGuard { child, profile_dir };
 
         let stderr = chrome_guard.child.stderr.take().ok_or("No stderr from Chrome")?;
-        let reader = BufReader::new(stderr);
-        let mut debug_port: Option<u16> = None;
-        for l in reader.lines().take(60).flatten() {
-            if let Some(idx) = l.find("ws://127.0.0.1:") {
-                let rest = &l[idx + "ws://127.0.0.1:".len()..];
-                if let Some(slash) = rest.find('/') {
-                    if let Ok(p) = rest[..slash].parse::<u16>() {
-                        debug_port = Some(p);
-                        break;
+        let (tx, rx) = std::sync::mpsc::channel::<u16>();
+        thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for l in reader.lines().take(200).flatten() {
+                for prefix in ["ws://127.0.0.1:", "ws://[::1]:"] {
+                    if let Some(idx) = l.find(prefix) {
+                        let rest = &l[idx + prefix.len()..];
+                        if let Some(slash) = rest.find('/') {
+                            if let Ok(p) = rest[..slash].parse::<u16>() {
+                                let _ = tx.send(p);
+                                return;
+                            }
+                        }
                     }
                 }
             }
-        }
-        let port = debug_port.ok_or("Chrome did not report a DevTools port on stderr")?;
+        });
+        let port = rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "Chrome did not report a DevTools port on stderr within 10s".to_string())?;
 
         // Discover the initial page target WebSocket URL
         let client = reqwest::blocking::Client::builder()
@@ -718,6 +727,7 @@ fn start_local_static_server(dir: &Path) -> Result<StaticServerGuard, String> {
     thread::spawn(move || {
         while !stop_clone.load(Ordering::Relaxed) {
             if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
                 let mut buf = [0u8; 2048];
                 if let Ok(n) = stream.read(&mut buf) {
                     let req = String::from_utf8_lossy(&buf[..n]);
@@ -733,6 +743,11 @@ fn start_local_static_server(dir: &Path) -> Result<StaticServerGuard, String> {
                     let mut fp = if rel.is_empty() { root.join("index.html") } else { root.join(rel) };
                     if fp.is_dir() {
                         fp = fp.join("index.html");
+                    } else if !fp.exists() {
+                        let html_alt = root.join(format!("{rel}.html"));
+                        if html_alt.is_file() {
+                            fp = html_alt;
+                        }
                     }
                     // Security: prevent directory traversal & symlink escapes outside static root
                     if let Ok(canon_fp) = fs::canonicalize(&fp) {
@@ -1225,6 +1240,7 @@ pub fn compute_speed_score(ttfb_ms: f64, fcp_ms: f64, lcp_ms: f64, cls: f64, tra
 pub fn run_native_perf_audit(
     urls: &[String],
     mobile: bool,
+    throttle_4g: bool,
     allow_localhost: bool,
 ) -> Result<Vec<PerfMetrics>, String> {
     if urls.is_empty() {
@@ -1237,28 +1253,56 @@ pub fn run_native_perf_audit(
     let _ = cdp.send("Network.enable", json!({}));
     let _ = cdp.send("Network.setCacheDisabled", json!({ "cacheDisabled": true }));
     let (w, h, dpr, vp_name) = if mobile {
-        (390, 844, 2, "mobile")
+        (390, 844, 2, if throttle_4g { "mobile-4g" } else { "mobile" })
     } else {
-        (1280, 800, 1, "desktop")
+        (1280, 800, 1, if throttle_4g { "desktop-4g" } else { "desktop" })
     };
     let _ = cdp.send(
         "Emulation.setDeviceMetricsOverride",
         json!({ "width": w, "height": h, "deviceScaleFactor": dpr, "mobile": mobile }),
     );
+    if mobile {
+        let _ = cdp.send(
+            "Emulation.setUserAgentOverride",
+            json!({
+                "userAgent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+            }),
+        );
+    }
+    if throttle_4g {
+        // Approximate Lighthouse Mobile Slow-4G: 1.6 Mbps down, 750 Kbps up, 150ms RTT, 4x CPU slowdown
+        let _ = cdp.send(
+            "Network.emulateNetworkConditions",
+            json!({
+                "offline": false,
+                "latency": 150,
+                "downloadThroughput": 200_000,
+                "uploadThroughput": 93_750,
+                "connectionType": "cellular4g"
+            }),
+        );
+        let _ = cdp.send("Emulation.setCPUThrottlingRate", json!({ "rate": 4 }));
+    }
 
     let mut out = Vec::new();
     for u in urls {
         let path = Url::parse(u)
             .map(|p| if p.path().is_empty() { "/" } else { p.path() }.to_string())
             .unwrap_or_else(|_| "/".to_string());
-        let _ = cdp.navigate_and_wait_load(u, Duration::from_secs(15));
-        let v = cdp.eval_json(PERF_AUDIT_JS, true).unwrap_or(json!({}));
+        cdp.navigate_and_wait_load(u, Duration::from_secs(20))
+            .map_err(|e| format!("Navigation failed for {u}: {e}"))?;
+        let v = cdp
+            .eval_json(PERF_AUDIT_JS, true)
+            .map_err(|e| format!("Perf probe failed on {u}: {e}"))?;
+        let dom_nodes = v.get("dom_nodes").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+        if dom_nodes == 0 {
+            return Err(format!("Page failed to render any DOM nodes on {u} (refusing to emit false 100/100 score)."));
+        }
         let ttfb_ms = v.get("ttfb_ms").and_then(|x| x.as_f64()).unwrap_or(0.0);
         let fcp_ms = v.get("fcp_ms").and_then(|x| x.as_f64()).unwrap_or(0.0);
         let lcp_ms = v.get("lcp_ms").and_then(|x| x.as_f64()).unwrap_or(0.0);
         let cls = v.get("cls").and_then(|x| x.as_f64()).unwrap_or(0.0);
         let transfer_kb = v.get("transfer_kb").and_then(|x| x.as_f64()).unwrap_or(0.0);
-        let dom_nodes = v.get("dom_nodes").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
         let render_blocking_count = v.get("render_blocking_count").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
         let speed_score = compute_speed_score(ttfb_ms, fcp_ms, lcp_ms, cls, transfer_kb);
 

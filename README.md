@@ -20,7 +20,7 @@ One 6 MB Rust binary. MIT licensed. Free forever.
 ### 1. Audit your build folder before deploy (`~800ms` for 2,800 pages)
 
 ```bash
-beetle fast ./public --base-url https://yoursite.com
+beetle fast ./public --base-url https://yoursite.com --format llm
 ```
 
 ```text
@@ -47,7 +47,7 @@ Instead of dumping 1,000 noisy lines, Beetle groups repeated errors by **templat
 ### 2. Check real mobile speed & Core Web Vitals (`beetle perf`)
 
 ```bash
-beetle perf https://yoursite.com/ https://yoursite.com/pricing
+beetle perf --throttle-4g https://yoursite.com/ https://yoursite.com/pricing
 ```
 
 ```text
@@ -69,7 +69,7 @@ Opens headless Chrome over native Rust CDP (no Playwright install) and flags **b
 
 ## Why Beetle Instead of Other Tools?
 
-| What you want to check | **Beetle (v0.5.0)** | Lighthouse | Screaming Frog | Link checkers |
+| What you want to check | **Beetle (v0.5.1)** | Lighthouse | Screaming Frog | Link checkers |
 |---|:---:|:---:|:---:|:---:|
 | Scan 2,500+ pages before deploy | **< 1 second** | Minutes | Minutes | 2–5s (links only) |
 | Pages contradicting each other | **Yes** | No | No | No |
@@ -84,20 +84,24 @@ Opens headless Chrome over native Rust CDP (no Playwright install) and flags **b
 ## Install & Run
 
 ```bash
-# Install with Cargo
+# Option 1: Prebuilt binary via cargo-binstall or npx
+cargo binstall beetle-site
+# or: npx beetle-site fast ./public --base-url https://yoursite.com --format llm
+
+# Option 2: Install from source via Cargo
 cargo install --git https://github.com/jaindeepak100/beetle --locked
 
-# Or download a prebuilt binary (macOS / Linux / Windows)
+# Option 3: Download prebuilt binary (macOS / Linux / Windows)
 # https://github.com/jaindeepak100/beetle/releases
 
-# Run on any static build folder
-beetle fast ./public --base-url https://yoursite.com
+# Run compact scan on any static build folder
+beetle fast ./public --base-url https://yoursite.com --format llm
 
-# Use in CI (fails only on new regressions via baseline)
+# Use in CI (fails on P0s, or on new regressions after `beetle baseline ./public`)
 beetle gate ./public --base-url https://yoursite.com --sarif > beetle.sarif
 
-# Measure mobile speed on live URLs
-beetle perf https://yoursite.com/ https://yoursite.com/blog
+# Measure mobile 4G speed on live URLs
+beetle perf --throttle-4g https://yoursite.com/ https://yoursite.com/blog
 
 # Connect to Claude Code, Cursor, Windsurf, or Antigravity
 beetle mcp

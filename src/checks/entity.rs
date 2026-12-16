@@ -165,7 +165,7 @@ pub fn check(graph: &SiteGraph, config: &BeetleConfig) -> Vec<Finding> {
             }
         }
         // Skip collection / category-filter templates where shared top entities legitimately appear across slices
-        let is_collection_tmpl = ["auctions/", "lists/", "tags/", "categories/", "collections/"]
+        let is_collection_tmpl = ["archive/", "lists/", "tags/", "categories/", "collections/"]
             .iter()
             .any(|seg| tmpl.id.contains(seg));
         if is_collection_tmpl {

@@ -448,7 +448,7 @@ fn tier2_mcp_stdio_protocol_tools_list_and_call() {
 
     let list = handle_mcp_request(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 5);
 
     let call = handle_mcp_request(&serde_json::json!({
         "jsonrpc": "2.0",
@@ -1092,7 +1092,7 @@ fn tier2_ssr_table_duplicate_rows_and_phrase_detectors() {
     fs::write(pub_dir.join("og.png"), b"png").unwrap();
     fs::write(
         pub_dir.join("p/index.html"),
-        r#"<!doctype html><html lang="en"><head><title>Player</title><meta name="description" content="Player profile"><meta property="og:title" content="Player"><meta property="og:image" content="https://s.test/missing-og.png"></head><body><main><h1>Player</h1><p>Played at England stadium stadium and scored 1 centuries.</p><table><thead><tr><th>Format</th><th>Mat</th><th>Inns</th><th>Runs</th></tr></thead><tbody></tbody></table><table><thead><tr><th>Format</th><th>Mat</th><th>Inns</th><th>Runs</th></tr></thead><tbody><tr><td>Tests</td><td>90</td><td>144</td><td>4876</td></tr><tr><td>FC</td><td>90</td><td>144</td><td>4876</td></tr></tbody></table><a href="/">Home</a></main></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><title>Profile</title><meta name="description" content="Profile page"><meta property="og:title" content="Profile"><meta property="og:image" content="https://s.test/missing-og.png"></head><body><main><h1>Profile</h1><p>Updated at central hub hub and published 1 posts.</p><table><thead><tr><th>Plan</th><th>Seats</th><th>Calls</th><th>Total</th></tr></thead><tbody></tbody></table><table><thead><tr><th>Plan</th><th>Seats</th><th>Calls</th><th>Total</th></tr></thead><tbody><tr><td>Pro</td><td>90</td><td>144</td><td>4876</td></tr><tr><td>Team</td><td>90</td><td>144</td><td>4876</td></tr></tbody></table><a href="/">Home</a></main></body></html>"#,
     ).unwrap();
 
     let mut cfg = BeetleConfig::default();
