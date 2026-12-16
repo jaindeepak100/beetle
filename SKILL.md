@@ -54,16 +54,5 @@ After fixing a **novel defect** that Beetle missed, ask:
 | Situation | Where the Rule Belongs |
 | :--- | :--- |
 | Universal HTML/CSS/SEO/UX/pricing bug (`$0.00`, missing shared CSS, empty `<tbody>`, broken `<img>`) | Upstream into **Beetle Core** (`src/rules.rs` + `src/checks/`) |
-| Site-specific business invariant (e.g. "total purse = ₹301.35 Cr", "no internal model versions on UI") | Project's **`beetle.toml`** or **`.beetle/` plugin** |
+| Site-specific business invariant (e.g. "exact pricing tier", "brand-specific copy rule") | Project's **`beetle.toml`** or **`.beetle/` plugin** |
 | Subjective aesthetic taste / layout judgment | LLM visual review (`browser` screenshot) → codify measurable proxy if repeatable |
-
-## Insect Ecosystem — Cross-Agent Awareness & Dogfooding
-
-Every insect agent knows the goals of its sibling agents and **dogfoods them** whenever it uncovers something useful for them (and graduates universal improvements back into each sibling's own repo):
-
-| Agent | Core Goal | When to Dogfood / Hand Off |
-| :--- | :--- | :--- |
-| **Leafcutter** (`../leafcutter`) | Legally governed, domain-parallel open-data & media harvesting | When Beetle spots missing images, thin entities, or stale data → feed priority targets to Leafcutter |
-| **Dragonfly** (Data Hygiene) | Entity deduplication, reconciliation & schema integrity | When Beetle catches cross-route fact contradictions or wrong-country/alias bugs → codify the reconciliation check in Dragonfly |
-| **Beetle** (`../beetle`) | Zero-shoddy-pages QA, visual polish, shared-chrome & schema integrity | Dogfood Beetle (`fast` + `visual` + `gate`) after every Leafcutter, Dragonfly, or Butterfly-driven page update |
-| **Butterfly** (`../butterfly`) | Organic growth, SEO, Google Discover, AI Overviews & authority | When Beetle fixes thin pages, OG cards, or schema gaps → trigger Butterfly to re-measure Discover/SEO lift |

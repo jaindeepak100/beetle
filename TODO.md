@@ -6,7 +6,7 @@
 
 ```bash
 gh auth refresh -h github.com -s workflow
-cd /Users/deepakjain/.gemini/antigravity/scratch/beetle && git push origin main && git push origin v0.3.0
+git push origin main && git push origin v0.3.0
 ```
 
 - [ ] Verify GitHub Actions (`Release Prebuilt Binaries`) publishes `v0.3.0` and test `npx beetle-qa --version`.
