@@ -1429,3 +1429,48 @@ fn detects_zero_currency_placeholder_and_shared_stylesheet_drift() {
         res.report.findings.iter().map(|f| (&f.rule_id, &f.affected_routes)).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn detects_theme_parity_asset_version_drift_and_oversized_svg() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("dist");
+    fs::create_dir_all(&pub_dir).unwrap();
+    fs::write(pub_dir.join("core.css"), "body { color: #111; }").unwrap();
+    // Write a >512 KB SVG file
+    let big_svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>", "A".repeat(600_000));
+    fs::write(pub_dir.join("bloated.svg"), big_svg).unwrap();
+
+    // 5 pages with theme toggle and core.css?v=4
+    for name in ["index.html", "a.html", "b.html", "c.html", "d.html"] {
+        fs::write(
+            pub_dir.join(name),
+            r#"<!doctype html><html data-theme="light"><head><title>Page</title><link rel="stylesheet" href="/core.css?v=4" /></head><body><button id="themeToggle">Theme</button><main><h1>OK</h1></main></body></html>"#,
+        )
+        .unwrap();
+    }
+    // 1 legacy page with core.css?v=1 and no theme toggle
+    fs::write(
+        pub_dir.join("legacy.html"),
+        r#"<!doctype html><html><head><title>Legacy</title><link rel="stylesheet" href="/core.css?v=1" /></head><body><main><h1>Legacy</h1></main></body></html>"#,
+    )
+    .unwrap();
+
+    let cfg = BeetleConfig {
+        base_url: "https://consistency.test".to_string(),
+        dir: Some(pub_dir.to_string_lossy().to_string()),
+        ..Default::default()
+    };
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    assert!(
+        res.report.findings.iter().any(|f| f.rule_id == "theme_toggle_parity" && f.affected_routes.iter().any(|r| r.contains("legacy"))),
+        "Expected theme_toggle_parity on /legacy"
+    );
+    assert!(
+        res.report.findings.iter().any(|f| f.rule_id == "asset_version_drift" && f.affected_routes.iter().any(|r| r.contains("legacy"))),
+        "Expected asset_version_drift on /legacy"
+    );
+    assert!(
+        res.report.findings.iter().any(|f| f.rule_id == "oversized_static_svg" && f.affected_routes.iter().any(|r| r.contains("bloated.svg"))),
+        "Expected oversized_static_svg on /bloated.svg"
+    );
+}

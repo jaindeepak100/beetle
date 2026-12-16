@@ -1082,5 +1082,64 @@ pub fn check(
         }
     }
 
+    if let Some(root) = static_root {
+        let mut oversized_svgs: Vec<(u64, String)> = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("svg"))
+                        .unwrap_or(false)
+                    {
+                        if let Ok(meta) = entry.metadata() {
+                            if meta.len() > 512 * 1024 {
+                                if let Ok(rel) = path.strip_prefix(root) {
+                                    oversized_svgs.push((
+                                        meta.len(),
+                                        format!("/{}", rel.to_string_lossy().replace('\\', "/")),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        oversized_svgs.sort_by(|a, b| b.0.cmp(&a.0));
+        for (size_bytes, rel_path) in oversized_svgs.into_iter().take(25) {
+            let kb = size_bytes / 1024;
+            findings.push(create_finding(
+                "oversized_static_svg",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("oversized_svg::{rel_path}"),
+                format!("Oversized static SVG ({kb} KB): {rel_path}"),
+                format!(
+                    "Static SVG asset {rel_path} is {kb} KB (>512 KB threshold), likely containing embedded raster data or unoptimized paths."
+                ),
+                vec![Evidence {
+                    route: Some(rel_path.clone()),
+                    selector: None,
+                    excerpt: Some(format!("{kb} KB")),
+                    observed_value: Some(serde_json::json!(size_bytes)),
+                    source_type: Some(SourceType::Build),
+                    source_location: None,
+                    observation_id: None,
+                }],
+                vec![rel_path],
+                vec![],
+                vec![],
+                Some("Optimize with SVGO or convert embedded-raster SVGs to compressed WebP/PNG.".to_string()),
+                "beetle:structural",
+            ));
+        }
+    }
+
     findings
 }

@@ -78,6 +78,8 @@ pub struct TextFlags {
     pub duplicate_word_phrases: Vec<String>,
     #[serde(default)]
     pub zero_currency_leaks: Vec<String>,
+    #[serde(default)]
+    pub has_theme_toggle: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +117,8 @@ pub struct RouteNode {
     pub currency_numbers: Vec<f64>,
     #[serde(default)]
     pub local_assets: Vec<String>,
+    #[serde(default)]
+    pub versioned_assets: Vec<String>,
     pub nav_signature: String,
     pub footer_signature: String,
     pub word_count: usize,

@@ -698,6 +698,7 @@ pub fn extract_page_compiled(
 
     // Local static asset paths (<img src>, <link rel="stylesheet" href>, <script src>)
     let mut local_assets = BTreeSet::new();
+    let mut versioned_assets = BTreeSet::new();
     let mut record_local_asset = |raw: &str| {
         let trimmed = raw.trim();
         if trimmed.is_empty()
@@ -712,6 +713,11 @@ pub fn extract_page_compiled(
                 if resolved.origin() == base_u.origin() {
                     let p = resolved.path().to_string();
                     if !p.is_empty() && p != "/" {
+                        if let Some(q) = resolved.query() {
+                            if !q.is_empty() {
+                                versioned_assets.insert(format!("{p}?{q}"));
+                            }
+                        }
                         local_assets.insert(p);
                     }
                 }
@@ -946,6 +952,12 @@ pub fn extract_page_compiled(
         .into_iter()
         .take(5)
         .collect();
+    let html_lower_theme = page.html.to_lowercase();
+    let has_theme_toggle = html_lower_theme.contains("data-theme")
+        || html_lower_theme.contains("theme-toggle")
+        || html_lower_theme.contains("toggletheme")
+        || html_lower_theme.contains("themetoggle");
+
     let zero_currency_leaks: Vec<String> = RE_ZERO_CURRENCY
         .find_iter(&visible_text)
         .map(|m| m.as_str().to_string())
@@ -1146,6 +1158,7 @@ pub fn extract_page_compiled(
                 nums
             },
             local_assets: local_assets.into_iter().collect(),
+            versioned_assets: versioned_assets.into_iter().collect(),
             nav_signature: nav_sig.join("|"),
             footer_signature: footer_sig.join("|"),
             word_count,
@@ -1179,6 +1192,7 @@ pub fn extract_page_compiled(
                 duplicate_table_rows,
                 duplicate_word_phrases,
                 zero_currency_leaks,
+                has_theme_toggle,
             },
         }],
         ..Default::default()

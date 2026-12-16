@@ -11,7 +11,10 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut nav_freq: BTreeMap<&str, usize> = BTreeMap::new();
     let mut css_freq: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut versioned_freq: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
     let mut total_with_footer = 0usize;
+    let mut total_with_theme = 0usize;
+    let mut homepage_has_theme = false;
     let mut total_indexable = 0usize;
 
     for r in graph.routes.values() {
@@ -23,10 +26,57 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
         }
         if !is_noindex(r.robots.as_deref()) {
             total_indexable += 1;
+            if r.text_flags.has_theme_toggle {
+                total_with_theme += 1;
+                if r.path == "/" {
+                    homepage_has_theme = true;
+                }
+            }
             for asset in &r.local_assets {
                 if asset.ends_with(".css") {
                     *css_freq.entry(asset.as_str()).or_insert(0) += 1;
                 }
+            }
+            for va in &r.versioned_assets {
+                if let Some((base, q)) = va.split_once('?') {
+                    *versioned_freq
+                        .entry(base)
+                        .or_default()
+                        .entry(q)
+                        .or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    let expect_theme_toggle = total_indexable >= 5
+        && (homepage_has_theme || (total_with_theme as f64 / total_indexable as f64) >= 0.40);
+
+    // For shared versioned assets (used on >= 5 indexable routes with >= 2 versions), pick target version
+    // (highest numeric v=N if all queries are v=<u32>, otherwise most frequent query string).
+    let mut canonical_asset_version: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
+    for (base, qmap) in &versioned_freq {
+        let total_uses: usize = qmap.values().sum();
+        if total_uses >= 5 && qmap.len() >= 2 {
+            let parsed_nums: Option<Vec<(&str, u64, usize)>> = qmap
+                .iter()
+                .map(|(&q, &cnt)| {
+                    q.strip_prefix("v=")
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .map(|n| (q, n, cnt))
+                })
+                .collect();
+            let chosen = if let Some(nums) = parsed_nums {
+                nums.into_iter()
+                    .max_by_key(|&(_, n, _)| n)
+                    .map(|(q, _, cnt)| (q, cnt))
+            } else {
+                qmap.iter()
+                    .max_by_key(|(_, &cnt)| cnt)
+                    .map(|(&q, &cnt)| (q, cnt))
+            };
+            if let Some(best) = chosen {
+                canonical_asset_version.insert(*base, best);
             }
         }
     }
@@ -196,6 +246,76 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
                 Some(format!("Load the site's shared stylesheet ({}) in this route's layout instead of hand-coding isolated styles.", dom_css)),
                 "beetle:template",
             ));
+        }
+
+        if expect_theme_toggle && !noindex && !r.text_flags.has_theme_toggle {
+            findings.push(create_finding(
+                "theme_toggle_parity",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("theme_parity::{}", r.id),
+                format!("Route {} omits the site's dark/light theme toggle", r.path),
+                format!(
+                    "The site ships a theme toggle on {} of {} indexable routes, but {} omits it, breaking dark/light mode continuity.",
+                    total_with_theme, total_indexable, r.path
+                ),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("[data-theme]".to_string()),
+                    excerpt: None,
+                    observed_value: Some(serde_json::json!(false)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Include the shared theme toggle control and data-theme script in this route's layout.".to_string()),
+                "beetle:template",
+            ));
+        }
+
+        if !noindex {
+            for va in &r.versioned_assets {
+                if let Some((base, q)) = va.split_once('?') {
+                    if let Some(&(expected_q, _)) = canonical_asset_version.get(base) {
+                        if q != expected_q {
+                            findings.push(create_finding(
+                                "asset_version_drift",
+                                Severity::P2,
+                                DetectionMethod::Deterministic,
+                                &format!("asset_ver::{}::{}", r.id, base),
+                                format!(
+                                    "Stale asset version {}?{} on {} (latest is ?{})",
+                                    base, q, r.path, expected_q
+                                ),
+                                format!(
+                                    "Route {} loads {}?{}, while other routes load {}?{}, causing cached styling/script drift.",
+                                    r.path, base, q, base, expected_q
+                                ),
+                                vec![Evidence {
+                                    route: Some(r.path.clone()),
+                                    selector: Some("link, script".to_string()),
+                                    excerpt: Some(va.clone()),
+                                    observed_value: Some(serde_json::json!({
+                                        "observed": va,
+                                        "expected": format!("{base}?{expected_q}")
+                                    })),
+                                    source_type: Some(r.source_type),
+                                    source_location: r.source_location.clone(),
+                                    observation_id: None,
+                                }],
+                                vec![r.path.clone()],
+                                vec![],
+                                vec![r.template_id.clone()],
+                                Some(format!("Update {base}?{q} to {base}?{expected_q} in this route's template.")),
+                                "beetle:template",
+                            ));
+                        }
+                    }
+                }
+            }
         }
 
         if !f.placeholder_hrefs.is_empty() {

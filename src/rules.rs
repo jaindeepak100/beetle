@@ -127,10 +127,17 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
             default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },
-        "shared_stylesheet_drift" => RuleSpec {
+        "shared_stylesheet_drift" | "theme_toggle_parity" | "asset_version_drift" => RuleSpec {
             id: "shared_stylesheet_drift",
             category: "Design System & Shared Chrome Consistency",
-            impact: "A route omitted the site's dominant shared stylesheet, causing visual drift, broken theme tokens, or reinvented styling.",
+            impact: "Routes diverge from the site's shared stylesheet, cache-busting asset version, or theme toggle, causing visual drift and broken dark/light mode continuity.",
+            default_method: DetectionMethod::Deterministic,
+            always_non_suppressible: false,
+        },
+        "oversized_static_svg" => RuleSpec {
+            id: "oversized_static_svg",
+            category: "Static Asset Hygiene & Performance",
+            impact: "Bloated SVG files (>512 KB, often embedded rasters) inflate page weight, asset deploys, and LCP times.",
             default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },
