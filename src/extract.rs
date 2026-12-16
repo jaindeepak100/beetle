@@ -81,6 +81,9 @@ static RE_PLACEHOLDER_COPY: Lazy<Regex> = Lazy::new(|| {
 static RE_ZERO_CURRENCY: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?:[\$€£₹])\s*0\.00(?:\s*(?:Cr|L|M|K|B|bn|mn)\b)?").unwrap()
 });
+static RE_TOFU_ICON: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"class="[^"]*(?:icon|badge-ico)[^"]*"[^>]*>\s*([✦⌁⚖⚑⌂⇄★▣◈❖⌘⌥⇧])\s*<"#).unwrap()
+});
 static RE_HEX_COLOR: Lazy<Regex> = Lazy::new(|| Regex::new(r"#[0-9a-fA-F]{6}\b").unwrap());
 static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b\d+\.\d{1,2}\b").unwrap());
 static RE_NUM: Lazy<Regex> = Lazy::new(|| Regex::new(r"-?\d+(?:\.\d+)?").unwrap());
@@ -957,6 +960,13 @@ pub fn extract_page_compiled(
         || html_lower_theme.contains("theme-toggle")
         || html_lower_theme.contains("toggletheme")
         || html_lower_theme.contains("themetoggle");
+    let unicode_tofu_icons: Vec<String> = RE_TOFU_ICON
+        .captures_iter(&page.html)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(10)
+        .collect();
 
     let zero_currency_leaks: Vec<String> = RE_ZERO_CURRENCY
         .find_iter(&visible_text)
@@ -1193,6 +1203,7 @@ pub fn extract_page_compiled(
                 duplicate_word_phrases,
                 zero_currency_leaks,
                 has_theme_toggle,
+                unicode_tofu_icons,
             },
         }],
         ..Default::default()

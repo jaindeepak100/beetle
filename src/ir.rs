@@ -80,6 +80,8 @@ pub struct TextFlags {
     pub zero_currency_leaks: Vec<String>,
     #[serde(default)]
     pub has_theme_toggle: bool,
+    #[serde(default)]
+    pub unicode_tofu_icons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

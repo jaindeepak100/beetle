@@ -184,6 +184,39 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
             ));
         }
 
+        if !f.unicode_tofu_icons.is_empty() {
+            findings.push(create_finding(
+                "unicode_tofu_icon_risk",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("tofu_icon::{}", r.id),
+                format!(
+                    "Rare Unicode icon glyph(s) on {} may render as tofu boxes: {}",
+                    r.path,
+                    f.unicode_tofu_icons.join(" ")
+                ),
+                format!(
+                    "Route {} uses raw Unicode symbols ({}) inside icon containers, which frequently render as empty tofu rectangles on Android/Linux/Windows.",
+                    r.path,
+                    f.unicode_tofu_icons.join(", ")
+                ),
+                vec![Evidence {
+                    route: Some(r.path.clone()),
+                    selector: Some("[class*='icon']".to_string()),
+                    excerpt: Some(f.unicode_tofu_icons.join(" ")),
+                    observed_value: Some(serde_json::json!(f.unicode_tofu_icons)),
+                    source_type: Some(r.source_type),
+                    source_location: r.source_location.clone(),
+                    observation_id: None,
+                }],
+                vec![r.path.clone()],
+                vec![],
+                vec![r.template_id.clone()],
+                Some("Replace raw Unicode icon glyphs with inline <svg> icons so rendering is crisp across all OS fonts.".to_string()),
+                "beetle:template",
+            ));
+        }
+
         if !f.zero_currency_leaks.is_empty() {
             findings.push(create_finding(
                 "zero_currency_placeholder_leak",

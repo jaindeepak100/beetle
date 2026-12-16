@@ -127,7 +127,7 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
             default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },
-        "shared_stylesheet_drift" | "theme_toggle_parity" | "asset_version_drift" => RuleSpec {
+        "shared_stylesheet_drift" | "theme_toggle_parity" | "asset_version_drift" | "unicode_tofu_icon_risk" => RuleSpec {
             id: "shared_stylesheet_drift",
             category: "Design System & Shared Chrome Consistency",
             impact: "Routes diverge from the site's shared stylesheet, cache-busting asset version, or theme toggle, causing visual drift and broken dark/light mode continuity.",

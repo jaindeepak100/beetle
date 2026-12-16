@@ -1448,10 +1448,10 @@ fn detects_theme_parity_asset_version_drift_and_oversized_svg() {
         )
         .unwrap();
     }
-    // 1 legacy page with core.css?v=1 and no theme toggle
+    // 1 legacy page with core.css?v=1, no theme toggle, and a rare Unicode tofu icon
     fs::write(
         pub_dir.join("legacy.html"),
-        r#"<!doctype html><html><head><title>Legacy</title><link rel="stylesheet" href="/core.css?v=1" /></head><body><main><h1>Legacy</h1></main></body></html>"#,
+        r#"<!doctype html><html><head><title>Legacy</title><link rel="stylesheet" href="/core.css?v=1" /></head><body><main><h1>Legacy</h1><span class="tool-icon">⌁</span></main></body></html>"#,
     )
     .unwrap();
 
@@ -1468,6 +1468,10 @@ fn detects_theme_parity_asset_version_drift_and_oversized_svg() {
     assert!(
         res.report.findings.iter().any(|f| f.rule_id == "asset_version_drift" && f.affected_routes.iter().any(|r| r.contains("legacy"))),
         "Expected asset_version_drift on /legacy"
+    );
+    assert!(
+        res.report.findings.iter().any(|f| f.rule_id == "unicode_tofu_icon_risk" && f.affected_routes.iter().any(|r| r.contains("legacy"))),
+        "Expected unicode_tofu_icon_risk on /legacy"
     );
     assert!(
         res.report.findings.iter().any(|f| f.rule_id == "oversized_static_svg" && f.affected_routes.iter().any(|r| r.contains("bloated.svg"))),
