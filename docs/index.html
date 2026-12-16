@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Beetle — Open-Source Website Integrity Engine &amp; Static Site QA CLI (Rust)</title>
-  <meta name="description" content="Find what developers didn't know they needed to test. Single 5.9 MB Rust CLI for SiteGraph cross-route contradiction detection, broken links, JSON-LD/GSC checks, native zero-dep CDP visual auditing, and offline MCP." />
-  <meta property="og:title" content="Beetle — Website Integrity Engine & Static Site QA CLI (Rust)" />
-  <meta property="og:description" content="Find what developers didn't know they needed to test. Cross-route SiteGraph contradictions, broken links, JSON-LD/GSC checks, zero-dep Rust CDP visual audits & offline MCP." />
+  <title>Beetle — Catch Broken Websites Before You Ship (MIT · Rust)</title>
+  <meta name="description" content="Fast MIT Rust CLI that catches broken links, cross-page contradictions, CSS/dark-mode drift, dead buttons, and mobile Core Web Vitals before deploy." />
+  <meta property="og:title" content="Beetle — Catch Broken Websites Before You Ship" />
+  <meta property="og:description" content="Scan 2,500+ pages in under a second for broken links, cross-page contradictions, design drift, dead buttons, and Core Web Vitals. Free MIT Rust binary." />
   <meta property="og:image" content="https://jaindeepak100.github.io/beetle/social-preview.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="canonical" href="https://jaindeepak100.github.io/beetle/" />
@@ -16,98 +16,121 @@
     "@type": "SoftwareApplication",
     "@id": "https://jaindeepak100.github.io/beetle/#software",
     "name": "Beetle",
-    "alternateName": ["beetle-site", "Beetle Website Integrity Engine"],
+    "alternateName": ["beetle-site"],
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS, Linux, Windows",
-    "softwareVersion": "0.3.0",
+    "softwareVersion": "0.5.0",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://jaindeepak100.github.io/beetle/",
     "codeRepository": "https://github.com/jaindeepak100/beetle",
-    "description": "Open-source Website Integrity Engine & Static Site QA CLI in Rust: SiteGraph cross-route contradiction detection, native zero-dependency CDP visual auditor, broken link & anchor checker, JSON-LD/GSC checks, SARIF/JUnit CI gates, and offline MCP server.",
+    "description": "Fast, MIT-licensed Rust CLI that checks websites before deploy for broken links, cross-page factual contradictions, template drift, dead buttons, and mobile Core Web Vitals.",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "author": { "@type": "Person", "name": "Deepak Jain" }
   }
   </script>
   <style>
-    :root { --bg: #020617; --surface: #0f172a; --border: #1e293b; --ink: #f8fafc; --muted: #94a3b8; --brand: #34d399; }
+    :root { --bg: #070d19; --surface: #10192b; --border: #1f2e47; --ink: #f8fafc; --muted: #9fb0c7; --brand: #34d399; --warn: #fbbf24; --err: #f87171; }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; line-height: 1.6; }
-    .wrap { max-width: 960px; margin: 0 auto; padding: 48px 24px 80px; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; line-height: 1.6; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 48px 22px 80px; }
     .pill { display: inline-block; padding: 4px 12px; border-radius: 999px; background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.35); color: var(--brand); font-size: 13px; font-weight: 600; }
-    h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.1; margin: 16px 0 12px; letter-spacing: -0.03em; }
+    h1 { font-size: clamp(2rem, 5vw, 3.1rem); line-height: 1.1; margin: 16px 0 12px; letter-spacing: -0.03em; }
     h1 span { color: var(--brand); }
-    .lead { font-size: 1.15rem; color: var(--muted); max-width: 720px; }
+    .lead { font-size: 1.15rem; color: var(--muted); max-width: 680px; margin: 0; }
     .cta { display: flex; gap: 12px; flex-wrap: wrap; margin: 24px 0 36px; }
     .btn { display: inline-block; padding: 10px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 14px; }
     .btn.primary { background: #059669; color: #fff; }
     .btn.secondary { background: var(--surface); color: var(--ink); border: 1px solid var(--border); }
-    .demo { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--border); margin: 12px 0 36px; }
-    h2 { font-size: 1.5rem; margin: 40px 0 14px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
-    pre { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; overflow-x: auto; font-size: 13px; color: #e2e8f0; }
-    table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; }
-    th, td { padding: 10px 12px; border: 1px solid var(--border); text-align: left; }
-    th { background: var(--surface); color: var(--brand); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 18px 0; }
+    h2 { font-size: 1.4rem; margin: 42px 0 12px; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); margin: 0 0 14px; font-size: 0.96rem; }
+    pre { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; overflow-x: auto; font-size: 13px; line-height: 1.55; color: #e2e8f0; margin: 10px 0 18px; }
+    .c-err { color: var(--err); font-weight: 700; }
+    .c-warn { color: var(--warn); font-weight: 700; }
+    .c-ok { color: var(--brand); font-weight: 700; }
+    .c-dim { color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 18px 0; }
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
-    .card h3 { margin: 0 0 6px; font-size: 1rem; color: var(--brand); }
+    .card h3 { margin: 0 0 6px; font-size: 0.98rem; color: var(--brand); }
     .card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 14px; }
+    th, td { padding: 10px 12px; border: 1px solid var(--border); text-align: left; }
+    th { background: var(--surface); color: var(--brand); font-weight: 600; }
     a { color: #6ee7b7; }
     footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
   </style>
 </head>
 <body>
   <main class="wrap">
-    <span class="pill">MIT Open Source · v0.3.0 · 5.9 MB Single Rust Binary</span>
-    <h1><span>Beetle</span> — Website Integrity Engine</h1>
-    <p class="lead"><strong>Find what developers didn't know they needed to test.</strong> Beetle models your entire website as a SiteGraph and catches cross-route factual contradictions, broken links, JSON-LD/GSC Rich Result errors, dead buttons, CLS shifts, and responsive overflows in milliseconds — with zero Node.js and zero Playwright.</p>
+    <span class="pill">MIT Open Source · v0.5.0 · Single Rust Binary</span>
+    <h1><span>Beetle</span> — Catch broken websites before you ship.</h1>
+    <p class="lead">Point Beetle at your build folder or live URL. In under a second, it finds broken links, pages that contradict each other, stale CSS versions, missing dark mode, empty tables, dead buttons, and slow mobile Core Web Vitals — with zero Node.js and zero Playwright.</p>
 
     <div class="cta">
       <a class="btn primary" href="https://github.com/jaindeepak100/beetle">View on GitHub</a>
-      <a class="btn secondary" href="https://github.com/jaindeepak100/beetle/releases">Download v0.3.0 Binary</a>
+      <a class="btn secondary" href="https://github.com/jaindeepak100/beetle/releases/tag/v0.5.0">Download v0.5.0</a>
       <a class="btn secondary" href="./llms.txt">llms.txt</a>
     </div>
 
-    <img class="demo" src="./demo-terminal.svg" alt="Beetle CLI scanning 1,240 routes in 223ms and running pure-Rust CDP visual checks" width="880" height="400" />
+    <h2>1. Scan your whole site before deploy</h2>
+    <p class="sub">Beetle reads 2,500+ static pages in under a second and groups repeated errors by template instead of flooding your terminal.</p>
+    <pre><code><span class="c-dim">$</span> beetle fast ./public --base-url https://yoursite.com
 
-    <h2>Why Beetle</h2>
+<span class="c-err">BEETLE status=FAIL</span> routes=2880 duration_ms=844 active=14
+
+<span class="c-err">[P0]</span> broken_internal_link (2)
+  - /blog/launch → /pricing-old (404)
+
+<span class="c-err">[P0]</span> cross_route_fact_contradiction (1)
+  - Pro Plan is "$19" on /pricing vs "$29" on /faq
+
+<span class="c-warn">[P1]</span> empty_ssr_table (1)
+  - /leaderboard has an empty &lt;tbody&gt; (0 rows rendered)
+
+<span class="c-warn">[P2]</span> asset_version_drift (6) &amp; theme_toggle_parity (4)
+  - /legacy-page loads /core.css?v=1 (latest is ?v=4) and omits dark mode</code></pre>
+
+    <h2>2. Measure real mobile speed (no Lighthouse / Node.js)</h2>
+    <p class="sub">Beetle talks directly to Chrome from Rust and prints TTFB, FCP, LCP, CLS, payload size, and render-blocking flags.</p>
+    <pre><code><span class="c-dim">$</span> beetle perf https://yoursite.com/ https://yoursite.com/pricing
+
+Path      | Score  |  TTFB |    FCP |    LCP |   CLS |   Size | Flags
+--------------------------------------------------------------------------------
+/         | <span class="c-ok">94/100</span> |  48ms |  720ms |  980ms | 0.000 |  142KB | <span class="c-ok">OK</span>
+/pricing  | <span class="c-warn">78/100</span> |  61ms | 1410ms | 1620ms | 0.000 |  290KB | <span class="c-warn">render_blocking(4)</span></code></pre>
+
+    <h2>What Beetle Catches</h2>
     <div class="grid">
-      <div class="card"><h3>SiteGraph Consistency</h3><p>Auto-hydrates Schema.org JSON-LD and catches cross-route price/date/stat contradictions while respecting locale &amp; currency scopes.</p></div>
-      <div class="card"><h3>Pure-Rust CDP Visual</h3><p>Built-in RFC 6455 WebSocket CDP client detects dead buttons, CLS layout shifts, broken images, and multi-viewport overflows with zero Node.js.</p></div>
-      <div class="card"><h3>Template Clustering</h3><p>Collapses 1,000 repeated page failures into 1 actionable template root cause for clean PR comments, SARIF, and JUnit XML.</p></div>
-      <div class="card"><h3>Offline MCP Server</h3><p>Built-in zero-cost <code>beetle mcp</code> stdio server for Claude Code, Cursor, Windsurf, and Antigravity.</p></div>
+      <div class="card"><h3>Broken Links &amp; Empty Pages</h3><p>404s, broken #anchors, missing images, empty tables, and soft-404s across your whole build.</p></div>
+      <div class="card"><h3>Contradictory Facts</h3><p>Spots when two pages show different prices, dates, or stats for the same product or entity.</p></div>
+      <div class="card"><h3>Design &amp; Asset Drift</h3><p>Flags stale CSS versions, pages missing dark mode, raw Unicode tofu icons, and bloated &gt;512 KB SVGs.</p></div>
+      <div class="card"><h3>Real Browser UI &amp; Speed</h3><p>Dead buttons, layout shift (CLS), mobile overflow, and Core Web Vitals via native Rust Chrome CDP.</p></div>
     </div>
 
-    <h2>Beetle vs. Alternatives</h2>
+    <h2>How Beetle Compares</h2>
     <table>
       <thead>
-        <tr><th>Capability</th><th>Beetle (v0.3.0)</th><th>Lighthouse</th><th>Screaming Frog</th><th>Lychee / Linkinator</th></tr>
+        <tr><th>What you need</th><th>Beetle v0.5.0</th><th>Lighthouse</th><th>Screaming Frog</th><th>Link Checkers</th></tr>
       </thead>
       <tbody>
-        <tr><td>Cross-route factual contradictions</td><td><strong>Yes (SiteGraph)</strong></td><td>No</td><td>No</td><td>No</td></tr>
-        <tr><td>Template-clustered root causes</td><td><strong>Yes</strong></td><td>No</td><td>Partial</td><td>No</td></tr>
-        <tr><td>Browser visual audit (dead buttons, CLS, responsive)</td><td><strong>Pure Rust CDP</strong></td><td>Node + Chrome</td><td>Paid GUI</td><td>No</td></tr>
-        <tr><td>Pre-deploy static speed (1,500 routes)</td><td><strong>~300ms</strong></td><td>Minutes</td><td>Minutes</td><td>~2–5s (links only)</td></tr>
-        <tr><td>Offline MCP server for coding agents</td><td><strong>Yes (free)</strong></td><td>No</td><td>No</td><td>No</td></tr>
+        <tr><td>2,500+ pages before deploy</td><td><strong>&lt; 1 second</strong></td><td>Minutes</td><td>Minutes</td><td>2–5s (links only)</td></tr>
+        <tr><td>Cross-page contradictions</td><td><strong>Yes</strong></td><td>No</td><td>No</td><td>No</td></tr>
+        <tr><td>CSS / dark-mode / empty-table drift</td><td><strong>Yes</strong></td><td>No</td><td>No</td><td>No</td></tr>
+        <tr><td>Mobile Core Web Vitals</td><td><strong>Yes (zero Node)</strong></td><td>Yes (Node)</td><td>No</td><td>No</td></tr>
+        <tr><td>Dead buttons &amp; mobile overflow</td><td><strong>Yes (zero Playwright)</strong></td><td>No</td><td>No</td><td>No</td></tr>
+        <tr><td>Price &amp; license</td><td><strong>Free (MIT)</strong></td><td>Free</td><td>Paid ($259/yr)</td><td>Free</td></tr>
       </tbody>
     </table>
 
-    <h2>Quickstart</h2>
+    <h2>Install in 30 Seconds</h2>
     <pre><code>cargo install --git https://github.com/jaindeepak100/beetle --locked
-beetle gate ./public --base-url https://example.com
-beetle visual ./public --base-url https://example.com --screenshots ./shots
-beetle mcp</code></pre>
-
-    <h2>Architecture Documentation</h2>
-    <ul>
-      <li><a href="https://github.com/jaindeepak100/beetle/blob/main/docs/architecture.md">Architecture Overview</a></li>
-      <li><a href="https://github.com/jaindeepak100/beetle/blob/main/docs/sitegraph-ir.md">SiteGraph IR Specification</a></li>
-      <li><a href="https://github.com/jaindeepak100/beetle/blob/main/docs/comparability.md">Fact Comparability Engine</a></li>
-      <li><a href="https://github.com/jaindeepak100/beetle/blob/main/docs/agent-integration.md">Coding-Agent &amp; MCP Integration</a></li>
-    </ul>
+beetle fast ./public --base-url https://yoursite.com
+beetle perf https://yoursite.com/
+beetle visual ./public --base-url https://yoursite.com
+beetle mcp  <span class="c-dim"># connect to Claude Code, Cursor, Windsurf, or Antigravity</span></code></pre>
 
     <footer>
       <span>MIT License — Copyright (c) 2026 Deepak Jain</span>
-      <span><a href="https://github.com/jaindeepak100/beetle">github.com/jaindeepak100/beetle</a></span>
+      <span><a href="https://github.com/jaindeepak100/beetle">GitHub</a> · <a href="https://github.com/jaindeepak100/beetle/releases/tag/v0.5.0">v0.5.0 Release</a> · <a href="https://github.com/jaindeepak100/beetle/blob/main/docs/agent-integration.md">MCP Guide</a></span>
     </footer>
   </main>
 </body>
