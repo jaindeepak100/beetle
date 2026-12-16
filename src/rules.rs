@@ -134,10 +134,10 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
             default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },
-        "oversized_static_svg" => RuleSpec {
-            id: "oversized_static_svg",
+        "oversized_static_svg" | "oversized_raster_image" | "small_blocking_stylesheet" => RuleSpec {
+            id: "static_asset_perf",
             category: "Static Asset Hygiene & Performance",
-            impact: "Bloated SVG files (>512 KB, often embedded rasters) inflate page weight, asset deploys, and LCP times.",
+            impact: "Bloated SVGs/rasters and tiny render-blocking stylesheets waste 4G round-trips and inflate LCP.",
             default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },

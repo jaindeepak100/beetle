@@ -1089,6 +1089,7 @@ pub fn check(
 
     if let Some(root) = static_root {
         let mut oversized_svgs: Vec<(u64, String)> = Vec::new();
+        let mut oversized_rasters: Vec<(u64, String)> = Vec::new();
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
             if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -1100,16 +1101,21 @@ pub fn check(
                             continue;
                         }
                         stack.push(path);
-                    } else if path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("svg"))
-                        .unwrap_or(false)
-                    {
+                    } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                        let ext_l = ext.to_ascii_lowercase();
                         if let Ok(meta) = entry.metadata() {
-                            if meta.len() > 512 * 1024 {
+                            if ext_l == "svg" && meta.len() > 512 * 1024 {
                                 if let Ok(rel) = path.strip_prefix(root) {
                                     oversized_svgs.push((
+                                        meta.len(),
+                                        format!("/{}", rel.to_string_lossy().replace('\\', "/")),
+                                    ));
+                                }
+                            } else if matches!(ext_l.as_str(), "png" | "jpg" | "jpeg")
+                                && meta.len() > 300 * 1024
+                            {
+                                if let Ok(rel) = path.strip_prefix(root) {
+                                    oversized_rasters.push((
                                         meta.len(),
                                         format!("/{}", rel.to_string_lossy().replace('\\', "/")),
                                     ));
@@ -1147,6 +1153,82 @@ pub fn check(
                 Some("Optimize with SVGO or convert embedded-raster SVGs to compressed WebP/PNG.".to_string()),
                 "beetle:structural",
             ));
+        }
+
+        oversized_rasters.sort_by(|a, b| b.0.cmp(&a.0));
+        for (size_bytes, rel_path) in oversized_rasters.into_iter().take(25) {
+            let kb = size_bytes / 1024;
+            findings.push(create_finding(
+                "oversized_raster_image",
+                Severity::P2,
+                DetectionMethod::Deterministic,
+                &format!("oversized_raster::{rel_path}"),
+                format!("Oversized static image ({kb} KB): {rel_path}"),
+                format!(
+                    "Static raster image {rel_path} is {kb} KB (>300 KB threshold), inflating mobile 4G download time and LCP."
+                ),
+                vec![Evidence {
+                    route: Some(rel_path.clone()),
+                    selector: None,
+                    excerpt: Some(format!("{kb} KB")),
+                    observed_value: Some(serde_json::json!(size_bytes)),
+                    source_type: Some(SourceType::Build),
+                    source_location: None,
+                    observation_id: None,
+                }],
+                vec![rel_path],
+                vec![],
+                vec![],
+                Some("Resize to display dimensions and re-encode as WebP/AVIF or compressed JPEG (q=72-80).".to_string()),
+                "beetle:structural",
+            ));
+        }
+
+        // Detect tiny (<= 4 KB) local stylesheets loaded as render-blocking across >= 5 routes
+        let mut css_routes: BTreeMap<&str, usize> = BTreeMap::new();
+        for route in graph.routes.values() {
+            for asset in &route.local_assets {
+                if asset.ends_with(".css") {
+                    *css_routes.entry(asset.as_str()).or_insert(0) += 1;
+                }
+            }
+        }
+        for (css_path, count) in css_routes {
+            if count >= 5 {
+                let fp = root.join(css_path.trim_start_matches('/'));
+                if let Ok(meta) = std::fs::metadata(&fp) {
+                    if meta.len() > 0 && meta.len() <= 4096 {
+                        findings.push(create_finding(
+                            "small_blocking_stylesheet",
+                            Severity::P2,
+                            DetectionMethod::Deterministic,
+                            &format!("small_css::{css_path}"),
+                            format!(
+                                "Tiny stylesheet {css_path} ({} B) loaded externally on {count} routes",
+                                meta.len()
+                            ),
+                            format!(
+                                "Stylesheet {css_path} is only {} bytes yet incurs a full render-blocking 4G round-trip (~400-500ms) on {count} routes.",
+                                meta.len()
+                            ),
+                            vec![Evidence {
+                                route: Some(css_path.to_string()),
+                                selector: Some("link[rel=\"stylesheet\"]".to_string()),
+                                excerpt: Some(format!("{} bytes", meta.len())),
+                                observed_value: Some(serde_json::json!({ "bytes": meta.len(), "routes": count })),
+                                source_type: Some(SourceType::Build),
+                                source_location: None,
+                                observation_id: None,
+                            }],
+                            vec![css_path.to_string()],
+                            vec![],
+                            vec![],
+                            Some("Inline tiny (<4 KB) critical CSS directly in <style> or defer it with media=\"print\" onload=\"this.media='all'\".".to_string()),
+                            "beetle:structural",
+                        ));
+                    }
+                }
+            }
         }
     }
 
