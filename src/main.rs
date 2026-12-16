@@ -80,6 +80,20 @@ enum Commands {
         #[arg(long)]
         format: Option<String>,
     },
+    /// Measure Core Web Vitals (TTFB, FCP, LCP, CLS, Transfer KB, Speed Score) via native zero-dep Chrome CDP
+    Perf {
+        /// One or more URLs to measure (comma-separated or multiple args)
+        #[arg(required = true)]
+        urls: Vec<String>,
+        /// Use desktop viewport (1280x800) instead of mobile (390x844)
+        #[arg(long)]
+        desktop: bool,
+        #[arg(long)]
+        allow_localhost: bool,
+        /// Output format: text or json
+        #[arg(long, default_value = "text")]
+        format: String,
+    },
     /// Run native pure-Rust CDP visual & runtime checks (JS route discovery, live assets/fonts, dead buttons, computed CSS, CLS, multi-viewport responsive)
     Visual {
         dir: Option<String>,
@@ -347,6 +361,44 @@ fail_on_regression = true
                 Ok(res) => emit_report(&res.report, &cfg, json, sarif, junit, agent, format.as_deref()),
                 Err(e) => {
                     eprintln!("Beetle error: {e}");
+                    process::exit(1);
+                }
+            }
+        }
+        Commands::Perf {
+            urls,
+            desktop,
+            allow_localhost,
+            format,
+        } => {
+            let expanded: Vec<String> = urls
+                .iter()
+                .flat_map(|u| u.split(','))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            match beetle_site::visual::run_native_perf_audit(&expanded, !desktop, allow_localhost) {
+                Ok(rows) => {
+                    if format == "json" {
+                        println!("{}", serde_json::to_string_pretty(&rows).unwrap());
+                    } else {
+                        println!(
+                            "{:<45} | {:>5} | {:>7} | {:>7} | {:>7} | {:>5} | {:>7} | {}",
+                            "Path", "Score", "TTFB", "FCP", "LCP", "CLS", "Size", "Flags"
+                        );
+                        println!("{}", "-".repeat(110));
+                        for r in &rows {
+                            let flag_s = if r.flags.is_empty() { "OK".to_string() } else { r.flags.join(", ") };
+                            let p = if r.path.len() > 45 { format!("{}…", &r.path[..44]) } else { r.path.clone() };
+                            println!(
+                                "{:<45} | {:>3}/100 | {:>5.0}ms | {:>5.0}ms | {:>5.0}ms | {:>5.3} | {:>5.0}KB | {}",
+                                p, r.speed_score, r.ttfb_ms, r.fcp_ms, r.lcp_ms, r.cls, r.transfer_kb, flag_s
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Beetle perf error: {e}");
                     process::exit(1);
                 }
             }

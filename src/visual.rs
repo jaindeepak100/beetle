@@ -1139,6 +1139,164 @@ pub fn run_native_visual_audit(
     Ok(findings)
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PerfMetrics {
+    pub url: String,
+    pub path: String,
+    pub viewport: String,
+    pub ttfb_ms: f64,
+    pub fcp_ms: f64,
+    pub lcp_ms: f64,
+    pub cls: f64,
+    pub transfer_kb: f64,
+    pub dom_nodes: usize,
+    pub render_blocking_count: usize,
+    pub speed_score: u8,
+    pub flags: Vec<String>,
+}
+
+const PERF_AUDIT_JS: &str = r#"(() => new Promise(resolve => {
+  let lcp = 0;
+  let fcp = 0;
+  let cls = 0;
+  try {
+    for (const e of performance.getEntriesByType('paint')) {
+      if (e.name === 'first-contentful-paint') fcp = Math.max(fcp, e.startTime);
+    }
+  } catch {}
+  try {
+    const poLcp = new PerformanceObserver(list => {
+      for (const e of list.getEntries()) lcp = Math.max(lcp, e.startTime || 0);
+    });
+    poLcp.observe({ type: 'largest-contentful-paint', buffered: true });
+  } catch {}
+  try {
+    const poCls = new PerformanceObserver(list => {
+      for (const e of list.getEntries()) {
+        if (!e.hadRecentInput) cls += e.value || 0;
+      }
+    });
+    poCls.observe({ type: 'layout-shift', buffered: true });
+  } catch {}
+
+  setTimeout(() => {
+    const nav = performance.getEntriesByType('navigation')[0] || {};
+    const ttfb = Math.max(0, (nav.responseStart || 0) - (nav.requestStart || nav.startTime || 0));
+    const resources = performance.getEntriesByType('resource') || [];
+    let bytes = Number(nav.transferSize || nav.encodedBodySize || 0);
+    let renderBlocking = 0;
+    for (const r of resources) {
+      bytes += Number(r.transferSize || r.encodedBodySize || 0);
+      if (r.renderBlockingStatus === 'blocking') renderBlocking += 1;
+    }
+    resolve(JSON.stringify({
+      ttfb_ms: Math.round(ttfb * 10) / 10,
+      fcp_ms: Math.round(fcp * 10) / 10,
+      lcp_ms: Math.round((lcp || fcp || ttfb) * 10) / 10,
+      cls: Math.round(cls * 10000) / 10000,
+      transfer_kb: Math.round((bytes / 1024) * 10) / 10,
+      dom_nodes: document.getElementsByTagName('*').length,
+      render_blocking_count: renderBlocking
+    }));
+  }, 600);
+}))()"#;
+
+fn metric_subscore(val: f64, good: f64, poor: f64) -> f64 {
+    if val <= good {
+        100.0
+    } else if val >= poor {
+        0.0
+    } else {
+        100.0 * (1.0 - (val - good) / (poor - good))
+    }
+}
+
+pub fn compute_speed_score(ttfb_ms: f64, fcp_ms: f64, lcp_ms: f64, cls: f64, transfer_kb: f64) -> u8 {
+    let s_lcp = metric_subscore(lcp_ms, 1200.0, 4000.0);
+    let s_ttfb = metric_subscore(ttfb_ms, 200.0, 1200.0);
+    let s_fcp = metric_subscore(fcp_ms, 900.0, 3000.0);
+    let s_cls = metric_subscore(cls, 0.05, 0.25);
+    let s_kb = metric_subscore(transfer_kb, 150.0, 1500.0);
+    let total = s_lcp * 0.35 + s_ttfb * 0.20 + s_fcp * 0.15 + s_cls * 0.15 + s_kb * 0.15;
+    total.round().clamp(0.0, 100.0) as u8
+}
+
+/// Measure Core Web Vitals (TTFB, FCP, LCP, CLS, Transfer KB, Speed Score) via native zero-dep Chrome CDP.
+pub fn run_native_perf_audit(
+    urls: &[String],
+    mobile: bool,
+    allow_localhost: bool,
+) -> Result<Vec<PerfMetrics>, String> {
+    if urls.is_empty() {
+        return Err("Provide at least one URL for `beetle perf`.".to_string());
+    }
+    for u in urls {
+        crate::ingest::assert_safe_url(u, allow_localhost)?;
+    }
+    let mut cdp = CdpClient::launch()?;
+    let _ = cdp.send("Network.enable", json!({}));
+    let _ = cdp.send("Network.setCacheDisabled", json!({ "cacheDisabled": true }));
+    let (w, h, dpr, vp_name) = if mobile {
+        (390, 844, 2, "mobile")
+    } else {
+        (1280, 800, 1, "desktop")
+    };
+    let _ = cdp.send(
+        "Emulation.setDeviceMetricsOverride",
+        json!({ "width": w, "height": h, "deviceScaleFactor": dpr, "mobile": mobile }),
+    );
+
+    let mut out = Vec::new();
+    for u in urls {
+        let path = Url::parse(u)
+            .map(|p| if p.path().is_empty() { "/" } else { p.path() }.to_string())
+            .unwrap_or_else(|_| "/".to_string());
+        let _ = cdp.navigate_and_wait_load(u, Duration::from_secs(15));
+        let v = cdp.eval_json(PERF_AUDIT_JS, true).unwrap_or(json!({}));
+        let ttfb_ms = v.get("ttfb_ms").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let fcp_ms = v.get("fcp_ms").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let lcp_ms = v.get("lcp_ms").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let cls = v.get("cls").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let transfer_kb = v.get("transfer_kb").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let dom_nodes = v.get("dom_nodes").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+        let render_blocking_count = v.get("render_blocking_count").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+        let speed_score = compute_speed_score(ttfb_ms, fcp_ms, lcp_ms, cls, transfer_kb);
+
+        let mut flags = Vec::new();
+        if ttfb_ms > 800.0 {
+            flags.push(format!("slow_ttfb({ttfb_ms:.0}ms)"));
+        }
+        if lcp_ms > 2500.0 {
+            flags.push(format!("slow_lcp({lcp_ms:.0}ms)"));
+        }
+        if cls > 0.10 {
+            flags.push(format!("high_cls({cls:.3})"));
+        }
+        if transfer_kb > 500.0 {
+            flags.push(format!("heavy_payload({transfer_kb:.0}KB)"));
+        }
+        if render_blocking_count > 2 {
+            flags.push(format!("render_blocking({render_blocking_count})"));
+        }
+
+        out.push(PerfMetrics {
+            url: u.clone(),
+            path,
+            viewport: vp_name.to_string(),
+            ttfb_ms,
+            fcp_ms,
+            lcp_ms,
+            cls,
+            transfer_kb,
+            dom_nodes,
+            render_blocking_count,
+            speed_score,
+            flags,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
