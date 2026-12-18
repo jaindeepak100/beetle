@@ -69,7 +69,7 @@ Opens headless Chrome over native Rust CDP (no Playwright install) and flags **b
 
 ## Why Beetle Instead of Other Tools?
 
-| What you want to check | **Beetle (v0.5.1)** | Lighthouse | Screaming Frog | Link checkers |
+| What you want to check | **Beetle (v0.6.0)** | Lighthouse | Screaming Frog | Link checkers |
 |---|:---:|:---:|:---:|:---:|
 | Scan 2,500+ pages before deploy | **< 1 second** | Minutes | Minutes | 2–5s (links only) |
 | Pages contradicting each other | **Yes** | No | No | No |
@@ -112,6 +112,8 @@ beetle mcp
 ## Docs
 
 - [Homepage](https://jaindeepak100.github.io/beetle/)
+- [CricRizz Case Study (2,884 pages in 329ms)](./docs/cricrizz-case-study.md)
+- [Beetle vs. Screaming Frog & Lighthouse CI](./docs/screaming-frog-alternative.md)
 - [Architecture Overview](./docs/architecture.md)
 - [AI Coding-Agent & MCP Setup](./docs/agent-integration.md)
 - [SiteGraph Specification](./docs/sitegraph-ir.md)

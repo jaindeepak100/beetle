@@ -19,7 +19,7 @@
     "alternateName": ["beetle-site"],
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS, Linux, Windows",
-    "softwareVersion": "0.5.1",
+    "softwareVersion": "0.6.0",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://jaindeepak100.github.io/beetle/",
     "codeRepository": "https://github.com/jaindeepak100/beetle",
@@ -61,7 +61,7 @@
 </head>
 <body>
   <main class="wrap">
-    <span class="pill">MIT Open Source · v0.5.1 · Single Rust Binary</span>
+    <span class="pill">MIT Open Source · v0.6.0 · Single Rust Binary</span>
     <h1><span>Beetle</span> — Catch broken websites before you ship.</h1>
     <p class="lead">Point Beetle at your build folder or live URL. In under a second, it finds broken links, pages that contradict each other, stale CSS versions, missing dark mode, empty tables, dead buttons, and slow mobile Core Web Vitals — with zero Node.js and zero Playwright.</p>
 
@@ -109,17 +109,25 @@ Path      | Score  |  TTFB |    FCP |    LCP |   CLS |   Size | Flags
     <h2>How Beetle Compares</h2>
     <table>
       <thead>
-        <tr><th>What you need</th><th>Beetle v0.5.1</th><th>Lighthouse</th><th>Screaming Frog</th><th>Link Checkers</th></tr>
+        <tr><th>What you need</th><th>Beetle v0.6.0</th><th>Lighthouse</th><th>Screaming Frog</th><th>Link Checkers</th></tr>
       </thead>
       <tbody>
         <tr><td>2,500+ pages before deploy</td><td><strong>&lt; 1 second</strong></td><td>Minutes</td><td>Minutes</td><td>2–5s (links only)</td></tr>
         <tr><td>Cross-page contradictions</td><td><strong>Yes</strong></td><td>No</td><td>No</td><td>No</td></tr>
         <tr><td>CSS / dark-mode / empty-table drift</td><td><strong>Yes</strong></td><td>No</td><td>No</td><td>No</td></tr>
         <tr><td>Mobile Core Web Vitals</td><td><strong>Yes (zero Node)</strong></td><td>Yes (Node)</td><td>No</td><td>No</td></tr>
-        <tr><td>Dead buttons &amp; mobile overflow</td><td><strong>Yes (zero Playwright)</strong></td><td>No</td><td>No</td><td>No</td></tr>
+        <tr><td>Dead buttons, WCAG AA &amp; mobile overflow</td><td><strong>Yes (zero Playwright)</strong></td><td>Partial (Node)</td><td>No</td><td>No</td></tr>
+        <tr><td>Trailing-slash / canonical loops &amp; header drift</td><td><strong>Yes</strong></td><td>No</td><td>Crawl-only</td><td>No</td></tr>
         <tr><td>Price &amp; license</td><td><strong>Free (MIT)</strong></td><td>Free</td><td>Paid ($259/yr)</td><td>Free</td></tr>
       </tbody>
     </table>
+
+    <h2>Case Studies &amp; Guides</h2>
+    <div class="grid">
+      <div class="card"><h3><a href="https://github.com/jaindeepak100/beetle/blob/main/docs/cricrizz-case-study.md">CricRizz Case Study</a></h3><p>How Beetle audited 2,884 static pages in 329ms and caught 55 silent SEO, canonical-loop, and chrome defects before deploy.</p></div>
+      <div class="card"><h3><a href="https://github.com/jaindeepak100/beetle/blob/main/docs/screaming-frog-alternative.md">Screaming Frog CI Alternative</a></h3><p>Side-by-side comparison and 5-line GitHub Actions gate with PR comments and SARIF.</p></div>
+      <div class="card"><h3><a href="https://github.com/jaindeepak100/beetle/blob/main/docs/agent-integration.md">AI Agent MCP Integration</a></h3><p>Connect <code>beetle mcp</code> to Claude Code, Cursor, Windsurf, or Antigravity.</p></div>
+    </div>
 
     <h2>Install in 30 Seconds</h2>
     <pre><code>cargo install --git https://github.com/jaindeepak100/beetle --locked
@@ -130,7 +138,7 @@ beetle mcp  <span class="c-dim"># connect to Claude Code, Cursor, Windsurf, or A
 
     <footer>
       <span>MIT License — Copyright (c) 2026 Deepak Jain</span>
-      <span><a href="https://github.com/jaindeepak100/beetle">GitHub</a> · <a href="https://github.com/jaindeepak100/beetle/releases/tag/v0.5.1">v0.5.1 Release</a> · <a href="https://github.com/jaindeepak100/beetle/blob/main/docs/agent-integration.md">MCP Guide</a></span>
+      <span><a href="https://github.com/jaindeepak100/beetle">GitHub</a> · <a href="https://github.com/jaindeepak100/beetle/releases/tag/v0.6.0">v0.6.0 Release</a> · <a href="https://github.com/jaindeepak100/beetle/blob/main/docs/cricrizz-case-study.md">CricRizz Case Study</a> · <a href="https://github.com/jaindeepak100/beetle/blob/main/docs/agent-integration.md">MCP Guide</a></span>
     </footer>
   </main>
 </body>

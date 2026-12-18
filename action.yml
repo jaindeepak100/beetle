@@ -16,7 +16,7 @@ inputs:
   version:
     description: "Beetle release tag to download (e.g. v0.4.0)"
     required: false
-    default: "v0.5.1"
+    default: "v0.6.0"
   sarif-output:
     description: "Optional path to write SARIF 2.1.0 report"
     required: false

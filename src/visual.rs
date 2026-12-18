@@ -1,3 +1,4 @@
+mod contract;
 use crate::ir::{create_finding, DetectionMethod, Evidence, Finding, Severity, SourceType};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -145,7 +146,67 @@ const RESPONSIVE_AUDIT_JS: &str = r#"
     }
     if (overlaps.length >= 5) break;
   }
-  return JSON.stringify({ overflowPx, clipped: clipped.slice(0, 5), overlaps });
+
+  // Mobile/desktop header height measurement
+  const hdrEl = document.querySelector('header');
+  const headerHeight = hdrEl ? Math.round(hdrEl.getBoundingClientRect().height) : 0;
+
+  // Zero-Node WCAG 2.2 AA accessibility checks
+  const unnamedControls = [];
+  const smallTargets = [];
+  const lowContrast = [];
+  const parseRgb = (s) => {
+    const m = (s || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+    if (!m) return null;
+    const a = m[4] === undefined ? 1 : parseFloat(m[4]);
+    return { r: +m[1], g: +m[2], b: +m[3], a };
+  };
+  const lum = (c) => {
+    const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+  };
+  const effectiveBg = (el) => {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const bg = parseRgb(getComputedStyle(cur).backgroundColor);
+      if (bg && bg.a >= 0.85) return bg;
+      cur = cur.parentElement;
+    }
+    return { r: 255, g: 255, b: 255, a: 1 };
+  };
+  for (const el of Array.from(document.querySelectorAll('a[href], button:not([disabled])')).slice(0, 120)) {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+    const txt = (el.innerText || el.textContent || '').trim();
+    const aria = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
+    const imgAlt = el.querySelector('img[alt]:not([alt=""])');
+    if (!txt && !aria && !imgAlt && unnamedControls.length < 5) {
+      unnamedControls.push(el.id ? '#' + el.id : el.tagName.toLowerCase());
+    }
+    if (window.innerWidth < 600 && (r.width < 24 || r.height < 24) && smallTargets.length < 5) {
+      smallTargets.push({ sel: el.id ? '#' + el.id : el.tagName.toLowerCase(), w: Math.round(r.width), h: Math.round(r.height) });
+    }
+    if (txt.length >= 2 && lowContrast.length < 5) {
+      const fg = parseRgb(cs.color);
+      const bg = effectiveBg(el);
+      if (fg && bg) {
+        const l1 = Math.max(lum(fg), lum(bg));
+        const l2 = Math.min(lum(fg), lum(bg));
+        const ratio = (l1 + 0.05) / (l2 + 0.05);
+        const fs = parseFloat(cs.fontSize) || 14;
+        const fw = parseInt(cs.fontWeight, 10) || 400;
+        const isLarge = fs >= 24 || (fs >= 18.66 && fw >= 700);
+        const minRatio = isLarge ? 3.0 : 4.5;
+        if (ratio < minRatio - 0.1) {
+          lowContrast.push({ sel: el.id ? '#' + el.id : el.tagName.toLowerCase(), text: txt.slice(0, 24), ratio: Math.round(ratio * 100) / 100, min: minRatio });
+        }
+      }
+    }
+  }
+
+  return JSON.stringify({ overflowPx, clipped: clipped.slice(0, 5), overlaps, headerHeight, unnamedControls, smallTargets, lowContrast });
 })()
 "#;
 
@@ -879,10 +940,17 @@ pub fn run_native_visual_audit(
         return Err("Provide either a static directory or --url for `beetle visual`.".to_string());
     }
 
+    let mut contract = if server_guard.is_some() {
+        contract::LayoutContract::load(&mut queue, max_routes)?
+    } else {
+        None
+    };
     let mut cdp = CdpClient::launch()?;
     let mut findings = Vec::new();
     let mut visited = BTreeSet::new();
     let mut component_styles: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    let mut mobile_header_heights: Vec<(String, String, i64)> = Vec::new();
+    let mut captured_shots: Vec<(String, String, String)> = Vec::new();
 
     while let Some(route_path) = queue.pop_front() {
         if visited.len() >= max_routes {
@@ -1026,7 +1094,74 @@ pub fn run_native_visual_audit(
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
                     .collect();
                 let name = if slug.is_empty() { "home".to_string() } else { slug };
-                let _ = cdp.capture_png(&ss_dir.join(format!("{name}-{vp_name}.png")));
+                let fname = format!("{name}-{vp_name}.png");
+                if cdp.capture_png(&ss_dir.join(&fname)).is_ok() {
+                    captured_shots.push((route_path.clone(), vp_name.to_string(), fname));
+                }
+            }
+
+            if w < 600 {
+                let hdr_h = resp.get("headerHeight").and_then(|v| v.as_i64()).unwrap_or(0);
+                if hdr_h > 0 {
+                    mobile_header_heights.push((route_path.clone(), tmpl.clone(), hdr_h));
+                }
+                if let Some(st) = resp.get("smallTargets").and_then(|v| v.as_array()) {
+                    if let Some(first) = st.first() {
+                        let sel = first.get("sel").and_then(|v| v.as_str()).unwrap_or("control");
+                        let tw = first.get("w").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let th = first.get("h").and_then(|v| v.as_i64()).unwrap_or(0);
+                        findings.push(visual_finding(
+                            "a11y_small_tap_target",
+                            Severity::P2,
+                            &format!("{route_path}::tap::{sel}"),
+                            format!("Small mobile tap target ({tw}x{th}px < 24x24px) on {route_path}"),
+                            format!("Interactive control {sel} measures {tw}x{th}px at mobile ({w}x{h}), failing WCAG 2.2 Target Size Minimum (24x24px)."),
+                            &route_path,
+                            Some(sel.to_string()),
+                            Some(json!({ "count": st.len(), "sample": first })),
+                            "Increase tap target padding/min-height to at least 24x24px (44x44px recommended on mobile).",
+                            &tmpl,
+                        ));
+                    }
+                }
+            }
+
+            if w >= 1000 {
+                if let Some(uc) = resp.get("unnamedControls").and_then(|v| v.as_array()) {
+                    if !uc.is_empty() {
+                        findings.push(visual_finding(
+                            "a11y_missing_accessible_name",
+                            Severity::P1,
+                            &format!("{route_path}::unnamed_controls"),
+                            format!("{} interactive control(s) missing accessible name on {route_path}", uc.len()),
+                            format!("Links or buttons ({:?}) have no visible text, aria-label, title, or img[alt] for screen readers.", uc),
+                            &route_path,
+                            Some("a, button".to_string()),
+                            Some(json!(uc)),
+                            "Add visible text or an aria-label attribute to icon-only buttons and links.",
+                            &tmpl,
+                        ));
+                    }
+                }
+                if let Some(lc) = resp.get("lowContrast").and_then(|v| v.as_array()) {
+                    if let Some(first) = lc.first() {
+                        let ratio = first.get("ratio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let min_r = first.get("min").and_then(|v| v.as_f64()).unwrap_or(4.5);
+                        let txt = first.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        findings.push(visual_finding(
+                            "a11y_low_contrast",
+                            Severity::P2,
+                            &format!("{route_path}::contrast"),
+                            format!("WCAG AA low contrast ({ratio}:1 < {min_r}:1) on \"{txt}\" at {route_path}"),
+                            format!("{} interactive control(s) on {route_path} fail WCAG 2.2 AA contrast (e.g. \"{txt}\" at {ratio}:1).", lc.len()),
+                            &route_path,
+                            first.get("sel").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                            Some(json!(lc)),
+                            "Darken foreground text or lighten background to meet >= 4.5:1 (or >= 3.0:1 for large text).",
+                            &tmpl,
+                        ));
+                    }
+                }
             }
 
             let overflow_px = resp.get("overflowPx").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -1082,6 +1217,10 @@ pub fn run_native_visual_audit(
                     ));
                 }
             }
+        }
+
+        if let Some(checks) = &mut contract {
+            checks.audit(&mut cdp, &route_path, &mut findings)?;
         }
 
         // 4. Dead interaction detection + JS-driven route discovery
@@ -1147,6 +1286,60 @@ pub fn run_native_visual_audit(
                     }
                 }
             }
+        }
+    }
+
+    // 6. Cross-route mobile header height variance check (catches 83px vs 179px header drift)
+    if mobile_header_heights.len() >= 3 {
+        let min_h = mobile_header_heights.iter().map(|(_, _, h)| *h).min().unwrap_or(0);
+        let max_h = mobile_header_heights.iter().map(|(_, _, h)| *h).max().unwrap_or(0);
+        if max_h - min_h > 35 {
+            if let Some((tall_route, tall_tmpl, _)) = mobile_header_heights.iter().max_by_key(|(_, _, h)| *h) {
+                findings.push(visual_finding(
+                    "mobile_header_height_variance",
+                    Severity::P2,
+                    &format!("mobile_hdr_var::{tall_tmpl}"),
+                    format!("Mobile header height varies by {}px ({min_h}px–{max_h}px; tallest on {tall_route})", max_h - min_h),
+                    format!("Across {} audited mobile routes, <header> height ranged from {min_h}px to {max_h}px (tallest: {tall_route}).", mobile_header_heights.len()),
+                    tall_route,
+                    Some("header".to_string()),
+                    Some(json!({ "minPx": min_h, "maxPx": max_h, "spreadPx": max_h - min_h })),
+                    "Unify mobile header wrapping with a single compact nav strip across all templates.",
+                    tall_tmpl,
+                ));
+            }
+        }
+    }
+
+    // 7. Side-by-side HTML Visual Review & Baseline Diff Report (when --screenshots is set)
+    if let Some(ss_dir) = screenshots_dir {
+        if !captured_shots.is_empty() {
+            let base_dir = ss_dir.join("baseline");
+            let mut cards = String::new();
+            for (rpath, vp, fname) in &captured_shots {
+                let cur_bytes = std::fs::read(ss_dir.join(fname)).unwrap_or_default();
+                let base_path = base_dir.join(fname);
+                let diff_badge = if base_path.exists() {
+                    let base_bytes = std::fs::read(&base_path).unwrap_or_default();
+                    if base_bytes == cur_bytes {
+                        "<span style=\"background:#065f46;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;\">MATCH</span>".to_string()
+                    } else {
+                        format!(
+                            "<span style=\"background:#b45309;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;\">CHANGED</span><div style=\"margin-top:8px;font-size:11px;color:#94a3b8;\">Baseline:</div><img src=\"baseline/{fname}\" style=\"width:100%;border-radius:6px;border:1px solid #334155;margin-top:4px;\" loading=\"lazy\" />"
+                        )
+                    }
+                } else {
+                    "<span style=\"background:#1e293b;color:#94a3b8;padding:2px 8px;border-radius:999px;font-size:11px;\">CAPTURED</span>".to_string()
+                };
+                cards.push_str(&format!(
+                    "<article style=\"background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px;\"><div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;\"><strong style=\"font-size:13px;color:#f8fafc;\">{rpath} ({vp})</strong>{diff_badge}</div><img src=\"{fname}\" style=\"width:100%;border-radius:6px;border:1px solid #334155;\" loading=\"lazy\" /></article>"
+                ));
+            }
+            let gallery = format!(
+                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" /><title>Beetle Visual Report</title></head><body style=\"margin:0;background:#020617;color:#e2e8f0;font-family:Inter,system-ui,sans-serif;padding:24px;\"><h1 style=\"margin:0 0 6px;\">Beetle Visual Audit Gallery</h1><p style=\"color:#94a3b8;margin:0 0 20px;\">{} screenshots captured. Copy approved PNGs into <code>baseline/</code> for automatic visual change detection.</p><div style=\"display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;\">{cards}</div></body></html>",
+                captured_shots.len()
+            );
+            let _ = std::fs::write(ss_dir.join("index.html"), gallery);
         }
     }
 

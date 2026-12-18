@@ -132,10 +132,18 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
         | "asset_version_drift"
         | "unicode_tofu_icon_risk"
         | "header_implementation_drift"
-        | "footer_implementation_drift" => RuleSpec {
+        | "footer_implementation_drift"
+        | "mobile_header_height_variance" => RuleSpec {
             id: "shared_stylesheet_drift",
             category: "Design System & Shared Chrome Consistency",
-            impact: "Routes diverge from the site's shared stylesheet, cache-busting asset version, or theme toggle, causing visual drift and broken dark/light mode continuity.",
+            impact: "Routes diverge from the site's shared stylesheet, cache-busting asset version, header/footer layout, or theme toggle, causing visual drift and broken dark/light mode continuity.",
+            default_method: DetectionMethod::Deterministic,
+            always_non_suppressible: false,
+        },
+        "a11y_missing_accessible_name" | "a11y_small_tap_target" | "a11y_low_contrast" => RuleSpec {
+            id: "wcag_a11y",
+            category: "Accessibility (WCAG 2.2 AA)",
+            impact: "Controls missing accessible names, failing WCAG AA contrast, or shrinking below 24x24px mobile tap targets hurt usability and accessibility compliance.",
             default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },
@@ -231,7 +239,13 @@ pub fn rule_spec(rule_id: &str) -> RuleSpec {
             default_method: DetectionMethod::Deterministic,
             always_non_suppressible: false,
         },
-        "responsive_horizontal_overflow"
+        "header_geometry_drift"
+        | "navigation_wrapped"
+        | "sticky_header_lost"
+        | "theme_transition_failed"
+        | "component_clipped"
+        | "foreground_contrast"
+        | "responsive_horizontal_overflow"
         | "responsive_text_clipping"
         | "responsive_element_overlap" => RuleSpec {
             id: "responsive_layout",
