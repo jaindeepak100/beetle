@@ -1478,3 +1478,148 @@ fn detects_theme_parity_asset_version_drift_and_oversized_svg() {
         "Expected oversized_static_svg on /bloated.svg"
     );
 }
+
+
+#[test]
+fn tier2_search_console_guardrails_catch_schema_and_sitemap_issues() {
+    let tmp = tempdir().unwrap();
+    let pub_dir = tmp.path().join("public");
+    for d in ["data", "event", "dupe", "live"] {
+        fs::create_dir_all(pub_dir.join(d)).unwrap();
+    }
+
+    // Home links to every page so nothing is orphaned.
+    fs::write(
+        pub_dir.join("index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Home</title><meta name="description" content="Home page"></head><body><main><h1>Home</h1><a href="/data">Data</a><a href="/event">Event</a><a href="/dupe">Dupe</a><a href="/live">Live</a></main></body></html>"#,
+    ).unwrap();
+
+    // Dataset without a license -> Search Console item issue.
+    fs::write(
+        pub_dir.join("data/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Data</title><meta name="description" content="Dataset page"><script type="application/ld+json">{"@context":"https://schema.org","@type":"Dataset","name":"Sample stats","description":"A reasonably long dataset description that comfortably exceeds fifty characters.","url":"https://gsc.example.com/data","creator":{"@type":"Organization","name":"Example"}}</script></head><body><main><h1>Data</h1></main></body></html>"#,
+    ).unwrap();
+
+    // Past event still marked as scheduled, wrapped in an array (must still be checked).
+    fs::write(
+        pub_dir.join("event/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Event</title><meta name="description" content="Event page"><script type="application/ld+json">[{"@context":"https://schema.org","@type":"SportsEvent","name":"Old auction","startDate":"2020-01-01T10:00:00Z","endDate":"2020-01-01T18:00:00Z","eventStatus":"https://schema.org/EventScheduled","location":{"@type":"Place","name":"City"}}]</script></head><body><main><h1>Event</h1></main></body></html>"#,
+    ).unwrap();
+
+    // Page in sitemap whose canonical points elsewhere.
+    fs::write(
+        pub_dir.join("dupe/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Dupe</title><meta name="description" content="Dupe page"><link rel="canonical" href="https://gsc.example.com/data"></head><body><main><h1>Dupe</h1></main></body></html>"#,
+    ).unwrap();
+
+    fs::write(
+        pub_dir.join("live/index.html"),
+        r#"<!doctype html><html lang="en"><head><title>Live</title><meta name="description" content="Live page"></head><body><main><h1>Live</h1></main></body></html>"#,
+    ).unwrap();
+
+    // Sitemap lists a page that doesn't exist, plus a server-rendered path that is allow-listed.
+    fs::write(
+        pub_dir.join("sitemap.xml"),
+        r#"<?xml version="1.0"?><urlset><url><loc>https://gsc.example.com/data</loc></url><url><loc>https://gsc.example.com/dupe</loc></url><url><loc>https://gsc.example.com/ghost</loc></url><url><loc>https://gsc.example.com/server/players/alpha</loc></url></urlset>"#,
+    ).unwrap();
+
+    let mut cfg = BeetleConfig::default();
+    cfg.dir = Some(pub_dir.to_string_lossy().to_string());
+    cfg.base_url = "https://gsc.example.com".to_string();
+    cfg.baseline_path = None;
+    cfg.dynamic_route_prefixes = vec!["/server/".to_string()];
+
+    let res = run_beetle("fast", &cfg, &[]).unwrap();
+    let rules: BTreeSet<&str> = res.report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    for expected in [
+        "gsc_rich_result_issue",
+        "gsc_event_dates_invalid",
+        "sitemap_url_not_canonical",
+        "sitemap_url_missing_page",
+    ] {
+        assert!(rules.contains(expected), "Missing expected Search Console guardrail: {expected} (found: {rules:?})");
+    }
+    assert!(
+        res.report.findings.iter().any(|f| f.rule_id == "sitemap_url_missing_page" && f.affected_routes.iter().any(|r| r == "/ghost")),
+        "Expected /ghost to be reported as a missing sitemap page"
+    );
+    assert!(
+        !res.report.findings.iter().any(|f| f.rule_id == "sitemap_url_missing_page" && f.affected_routes.iter().any(|r| r.starts_with("/server/"))),
+        "dynamic_route_prefixes paths must not be reported as missing"
+    );
+}
+
+#[test]
+fn observation_tables_preserve_record_identity_and_cell_boundaries() {
+    let tmp = tempdir().unwrap();
+    let site = tmp.path().join("public");
+    fs::create_dir(&site).unwrap();
+    let html = r#"<html lang="en"><body><main><h1>Observations</h1>
+        <table><thead><tr><th>record_key</th><th>Date</th><th>Lat</th><th>Lon</th><th>Site</th><th>Zone</th></tr></thead>
+        <tbody>
+          <tr><td>101</td><td>2026-04-04</td><td>17.43</td><td>78.56</td><td>A|B</td><td>C</td></tr>
+          <tr><td>102</td><td>2026-04-04</td><td>17.43</td><td>78.56</td><td>A|B</td><td>C</td></tr>
+          <tr><td>103</td><td>2026-04-04</td><td>17.43</td><td>78.56</td><td>A</td><td>B|C</td></tr>
+        </tbody></table></main></body></html>"#;
+    fs::write(site.join("index.html"), html).unwrap();
+    let cfg = BeetleConfig {
+        dir: Some(site.to_string_lossy().into_owned()),
+        base_url: "https://s.test".into(),
+        baseline_path: None,
+        ..Default::default()
+    };
+    let result = run_beetle("fast", &cfg, &[]).unwrap();
+    let finding = result.report.findings.iter()
+        .find(|f| f.rule_id == "duplicate_table_rows").unwrap();
+    assert!(finding.title.contains("101") && finding.title.contains("102"));
+    assert!(!finding.title.contains("103"), "preserve cell boundaries");
+    assert!(finding.description.contains("distinct records"));
+}
+
+#[test]
+fn visual_contract_has_registered_layout_rules() {
+    for id in ["header_geometry_drift", "navigation_wrapped", "sticky_header_lost",
+               "theme_transition_failed", "component_clipped", "foreground_contrast"] {
+        assert_eq!(beetle_site::rules::rule_spec(id).id, "responsive_layout", "{id}");
+    }
+}
+
+#[test]
+#[ignore = "requires Chromium and a loopback socket"]
+fn rendered_layout_contract() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::create_dir(dir.join("broken")).unwrap();
+    std::fs::write(dir.join("index.html"), r#"<html data-theme="light">
+        <style>body{margin:0;height:2000px}header{height:60px;position:sticky;top:0}
+        main{width:145px;font:16px monospace}</style>
+        <header><a href="/">Home</a> <button type="button" onclick="let d=document.documentElement.dataset;d.theme=d.theme==='light'?'dark':'light'">Theme</button></header>
+        <main><a href="/">One</a> <a href="/">Several separate words here</a></main>
+        <button type="button" aria-disabled="true">Unavailable</button>
+        <details><summary>Closed</summary><button type="button">Invisible</button></details>
+        </html>"#).unwrap();
+    std::fs::write(dir.join("broken/index.html"), r#"<html data-theme="light">
+        <style>body{margin:0;height:2000px}header{height:110px}header a{display:block}
+        main{width:110px}article{width:240px}h1{color:white;background:white}
+        aside a{position:absolute;top:350px;left:50px}</style>
+        <header><a href="/">Home</a><a href="/">Next</a><button type="button">Theme</button></header>
+        <main><article>Wide</article></main><h1>Hidden text</h1>
+        <aside><a href="/">First</a><a href="/">Second</a></aside></html>"#).unwrap();
+    let profile = dir.join("layout.json");
+    std::fs::write(&profile, r#"{"routes":["/","/broken"],"header":"header","links":"header a","toggle":"button","themeAttribute":"data-theme","fit":["article"],"contrast":["h1"]}"#).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_beetle"))
+        .current_dir(dir)
+        .env("BEETLE_LAYOUT_PROFILE", profile)
+        .args(["visual", ".", "--json", "--max-routes", "2"])
+        .output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    let issues = report["findings"].as_array().unwrap();
+    assert!(!issues.iter().any(|i| i["rule_id"] == "dead_interactive_control" && i["evidence"][0]["route"] == "/"), "inaccessible control treated as clickable");
+    for rule in ["header_geometry_drift", "navigation_wrapped", "sticky_header_lost",
+                 "theme_transition_failed", "component_clipped", "foreground_contrast",
+                 "responsive_element_overlap"] {
+        assert!(issues.iter().any(|i| i["rule_id"] == rule && i["evidence"][0]["route"] == "/broken"), "missing {rule}");
+        assert!(!issues.iter().any(|i| i["rule_id"] == rule && i["evidence"][0]["route"] == "/"), "false positive {rule}");
+    }
+}

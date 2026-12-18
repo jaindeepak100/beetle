@@ -72,19 +72,41 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
                 }
 
                 let mut missing_crit: Vec<&str> = Vec::new();
+                let mut missing_issue: Vec<&str> = Vec::new();
                 let mut missing_warn: Vec<&str> = Vec::new();
+                let mut date_problems: Vec<String> = Vec::new();
 
                 match stype.as_str() {
-                    "Event" | "SportsEvent" => {
+                    "Event" | "SportsEvent" | "MusicEvent" | "EducationEvent" | "BusinessEvent" => {
                         for k in ["name", "startDate", "location"] {
                             if !has_non_empty(obj, k) {
                                 missing_crit.push(k);
                             }
                         }
-                        for k in ["endDate", "eventStatus", "image", "performer"] {
+                        for k in ["endDate", "eventStatus", "image", "performer", "organizer", "description"] {
                             if !has_non_empty(obj, k) {
                                 missing_warn.push(k);
                             }
+                        }
+                        let start = obj.get("startDate").and_then(|v| v.as_str()).unwrap_or("");
+                        let end = obj.get("endDate").and_then(|v| v.as_str()).unwrap_or("");
+                        if start.len() >= 10 && end.len() >= 10 && end[..10] < start[..10] {
+                            date_problems.push(format!("endDate {end} is before startDate {start}"));
+                        }
+                        let status = obj.get("eventStatus").and_then(|v| v.as_str()).unwrap_or("");
+                        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                        let last_day = if end.len() >= 10 {
+                            &end[..10]
+                        } else if start.len() >= 10 {
+                            &start[..10]
+                        } else {
+                            ""
+                        };
+                        if !last_day.is_empty()
+                            && last_day < today.as_str()
+                            && (status.is_empty() || status.ends_with("EventScheduled"))
+                        {
+                            date_problems.push(format!("event ended on {last_day} but is still marked as scheduled"));
                         }
                     }
                     "Dataset" => {
@@ -99,10 +121,47 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
                         if desc_len < 50 {
                             missing_crit.push("description (>=50 chars)");
                         }
-                        for k in ["url", "creator", "license"] {
+                        // Search Console reports a missing license as an item issue in the Datasets report.
+                        if !has_non_empty(obj, "license") {
+                            missing_issue.push("license");
+                        }
+                        for k in ["url", "creator"] {
                             if !has_non_empty(obj, k) {
                                 missing_warn.push(k);
                             }
+                        }
+                    }
+                    "JobPosting" => {
+                        for k in ["title", "description", "datePosted", "hiringOrganization"] {
+                            if !has_non_empty(obj, k) {
+                                missing_crit.push(k);
+                            }
+                        }
+                        if !has_non_empty(obj, "jobLocation") && !has_non_empty(obj, "jobLocationType") {
+                            missing_crit.push("jobLocation");
+                        }
+                    }
+                    "LocalBusiness" | "Restaurant" | "Store" => {
+                        for k in ["name", "address"] {
+                            if !has_non_empty(obj, k) {
+                                missing_crit.push(k);
+                            }
+                        }
+                    }
+                    "SoftwareApplication" | "MobileApplication" => {
+                        if !has_non_empty(obj, "name") {
+                            missing_crit.push("name");
+                        }
+                        if !has_non_empty(obj, "offers")
+                            && !has_non_empty(obj, "aggregateRating")
+                            && !has_non_empty(obj, "review")
+                        {
+                            missing_issue.push("offers|aggregateRating|review");
+                        }
+                    }
+                    "ProfilePage" | "QAPage" => {
+                        if !has_non_empty(obj, "mainEntity") {
+                            missing_crit.push("mainEntity");
                         }
                     }
                     "Article" | "NewsArticle" | "BlogPosting" => {
@@ -191,6 +250,69 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
                             "Add required {stype} properties ({}) to the JSON-LD block.",
                             missing_crit.join(", ")
                         )),
+                        "beetle:gsc-schema",
+                    ));
+                }
+
+                if !missing_issue.is_empty() {
+                    findings.push(create_finding(
+                        "gsc_rich_result_issue",
+                        Severity::P1,
+                        DetectionMethod::Deterministic,
+                        &format!("{}::{stype}::issue::{idx}", route.id),
+                        format!(
+                            "Search Console will report an issue on {stype} at {}: missing {}",
+                            route.path,
+                            missing_issue.join(", ")
+                        ),
+                        format!(
+                            "Google's {stype} report lists missing {} as an item issue, so this page will show a warning in Search Console.",
+                            missing_issue.join(", ")
+                        ),
+                        vec![Evidence {
+                            route: Some(route.path.clone()),
+                            selector: Some("script[type='application/ld+json']".to_string()),
+                            excerpt: None,
+                            observed_value: Some(serde_json::json!(missing_issue)),
+                            source_type: Some(route.source_type),
+                            source_location: route.source_location.clone(),
+                            observation_id: None,
+                        }],
+                        vec![route.path.clone()],
+                        vec![],
+                        vec![route.template_id.clone()],
+                        Some(format!(
+                            "Add {} to the {stype} JSON-LD block (for license, e.g. \"https://creativecommons.org/licenses/by/4.0/\").",
+                            missing_issue.join(", ")
+                        )),
+                        "beetle:gsc-schema",
+                    ));
+                }
+
+                if !date_problems.is_empty() {
+                    findings.push(create_finding(
+                        "gsc_event_dates_invalid",
+                        Severity::P1,
+                        DetectionMethod::Deterministic,
+                        &format!("{}::{stype}::dates::{idx}", route.id),
+                        format!("Event dates look wrong on {}: {}", route.path, date_problems.join("; ")),
+                        format!(
+                            "Google flags or drops event rich results whose dates are inconsistent or stale: {}.",
+                            date_problems.join("; ")
+                        ),
+                        vec![Evidence {
+                            route: Some(route.path.clone()),
+                            selector: Some("script[type='application/ld+json']".to_string()),
+                            excerpt: None,
+                            observed_value: Some(serde_json::json!(date_problems)),
+                            source_type: Some(route.source_type),
+                            source_location: route.source_location.clone(),
+                            observation_id: None,
+                        }],
+                        vec![route.path.clone()],
+                        vec![],
+                        vec![route.template_id.clone()],
+                        Some("Fix startDate/endDate, or remove Event markup from pages about events that have already finished.".to_string()),
                         "beetle:gsc-schema",
                     ));
                 }

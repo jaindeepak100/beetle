@@ -6,3 +6,5 @@ dist-tests/
 *.log
 .DS_Store
 bench/fixture-*/
+
+.agent-traces/

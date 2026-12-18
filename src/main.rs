@@ -395,8 +395,8 @@ fail_on_regression = true
                         println!("Beetle Speed Check — {profile}");
                         println!("Measures: Server reply (TTFB) · First paint (FCP) · Main content visible (LCP) · Layout jump (CLS) · Download size\n");
                         println!(
-                            "{:<38} | {:>6} | {:>7} | {:>7} | {:>7} | {:>5} | {:>7} | {}",
-                            "Page", "Score", "Server", "1stPnt", "Main", "Jump", "Size", "Status"
+                            "{:<38} | {:>6} | {:>7} | {:>7} | {:>7} | {:>5} | {:>7} | Status",
+                            "Page", "Score", "Server", "1stPnt", "Main", "Jump", "Size"
                         );
                         println!("{}", "-".repeat(110));
                         for r in &rows {

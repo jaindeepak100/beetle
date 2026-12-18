@@ -144,6 +144,10 @@ pub struct BeetleConfig {
     pub librecrawl_json_path: Option<String>,
     #[serde(default)]
     pub render_cmd: Option<String>,
+    /// Path prefixes served by server code (no static file). Sitemap URLs under these
+    /// prefixes are not reported as missing pages in static mode (verify them with --crawl).
+    #[serde(default)]
+    pub dynamic_route_prefixes: Vec<String>,
     #[serde(default)]
     pub gate: GatePolicy,
 }
@@ -181,6 +185,7 @@ impl Default for BeetleConfig {
             plugins: Vec::new(),
             librecrawl_json_path: None,
             render_cmd: None,
+            dynamic_route_prefixes: Vec::new(),
             gate: GatePolicy::default(),
         }
     }

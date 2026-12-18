@@ -95,8 +95,7 @@ const RESPONSIVE_AUDIT_JS: &str = r#"
       }
     }
   }
-  function visibleClippedRect(el) {
-    let r = el.getBoundingClientRect();
+  function visibleClippedRect(el, r) {
     let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
     let p = el.parentElement;
     while (p && p !== document.documentElement) {
@@ -118,14 +117,18 @@ const RESPONSIVE_AUDIT_JS: &str = r#"
   }
   const overlaps = [];
   const controls = Array.from(document.querySelectorAll("button, a[href], input:not([type='hidden'])"))
-    .map((el) => {
+    .filter(el => {
       const cs = getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return null;
-      const r = visibleClippedRect(el);
-      return r.width > 4 && r.height > 4 ? { el, r } : null;
+      return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) !== 0
+        && (!el.checkVisibility || el.checkVisibility({opacityProperty:true, visibilityProperty:true}));
     })
-    .filter(Boolean)
-    .slice(0, 120);
+    // Compare painted line fragments. Empty space inside a wrapped link's
+    // bounding box can legitimately contain a neighbouring link.
+    .map(el => ({el, rects: Array.from(el.getClientRects(), r => visibleClippedRect(el,r))
+      .filter(r => r.width > 4 && r.height > 4)}))
+    .filter(item => item.rects.length)
+    .slice(0, 120)
+    .flatMap(({el, rects}) => rects.map(r => ({el,r})));
   for (let i = 0; i < controls.length; i++) {
     const { el: a, r: ra } = controls[i];
     for (let j = i + 1; j < controls.length; j++) {
@@ -229,6 +232,9 @@ const INTERACTION_AUDIT_JS: &str = r#"
 
   for (const el of els) {
     if (tested >= 8) break;
+    // A closed details subtree may retain cached geometry in Chromium.
+    if (el.closest('[inert],[aria-disabled="true"]') || el.matches(':disabled')) continue;
+    if (el.checkVisibility && !el.checkVisibility({visibilityProperty:true, opacityProperty:true})) continue;
     const cs = getComputedStyle(el);
     const r = el.getBoundingClientRect();
     if (cs.display === 'none' || cs.visibility === 'hidden' || r.width < 4 || r.height < 4) continue;
@@ -788,6 +794,10 @@ fn start_local_static_server(dir: &Path) -> Result<StaticServerGuard, String> {
     thread::spawn(move || {
         while !stop_clone.load(Ordering::Relaxed) {
             if let Ok((mut stream, _)) = listener.accept() {
+                // macOS may inherit the nonblocking listener flag. Large local
+                // assets need bounded blocking writes to avoid truncated responses.
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
                 let mut buf = [0u8; 2048];
                 if let Ok(n) = stream.read(&mut buf) {
