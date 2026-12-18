@@ -1,26 +1,32 @@
-# Beetle vs. Screaming Frog, Lighthouse & Link Checkers for CI/CD
+# Beetle vs. 2026 Website QA Tools for CI/CD
 
-If you deploy static or hybrid sites (Cloudflare Workers/Pages, Astro, Next.js, Hugo, Eleventy, Vercel, Netlify), most website auditors force an awkward trade-off: desktop GUIs that can't gate a PR, or heavy Node/Playwright suites that take minutes per build.
+If you deploy static or hybrid sites (Cloudflare Workers/Pages, Astro, Next.js, Hugo, Eleventy, Vercel, Netlify), most website auditors solve live crawling, external link checking, or Core Web Vitals — while leaving **pre-deploy semantic integrity** (contradictory prices/dates across routes, hosting trailing-slash canonical loops, and template drift) unchecked.
 
-## Feature Comparison
+Beetle is designed as the **deterministic pre-deploy complement** to [Lychee](https://github.com/lycheeverse/lychee) (external links) and [Unlighthouse](https://unlighthouse.dev/) (CWV / CrUX).
 
-| Capability | **Beetle (MIT, Rust)** | Screaming Frog ($259/yr) | Lighthouse CI | Link Checkers |
-|---|:---:|:---:|:---:|:---:|
-| **Audit 2,500+ pages pre-deploy** | **< 1 second** | Minutes (crawl) | Minutes | 2–5s (links only) |
-| **Hosting trailing-slash vs. canonical loop check** | **Yes (`wrangler.jsonc` / `vercel.json`)** | Crawl-only | No | No |
-| **Cross-page numeric contradiction detector** | **Yes** | No | No | No |
-| **Header / footer / CSS / dark-mode drift** | **Yes (template-grouped)** | No | No | No |
-| **Mobile 4G Core Web Vitals (`beetle perf`)** | **Yes (zero Node.js)** | Via PSI API | Yes (Node.js) | No |
-| **Dead buttons & mobile overflow (`beetle visual`)** | **Yes (zero Playwright)** | No | No | No |
-| **AI Coding Agent MCP (`beetle mcp`)** | **Yes (built-in)** | No | No | No |
-| **GitHub Action PR comments + SARIF** | **Yes (`action.yml`)** | No | Partial | Partial |
+## 2026 Feature & Positioning Comparison
+
+| Capability | **Beetle v0.6.0 (MIT, Rust)** | **squirrelscan (MIT / Pro)** | **SiteOne Crawler (MIT, Rust)** | **Unlighthouse (MIT, Node + `riplh`)** | **Screaming Frog (Paid)** |
+|---|---|---|---|---|---|
+| **Pre-deploy local build scan** | **Yes (~120ms / 1,500 routes)** | Crawl / local | Live crawl | Fast static (`riplh`) + lazy Chrome | Live crawl |
+| **Scoped cross-route contradictions (`SiteGraph`)** | **Yes** (JSON-LD, `data/*.json`, `llms.txt`, currency/locale) | Entity map | No | No | No |
+| **6-state baseline diff & non-suppressible `[[invariants]]`** | **Yes** (`max_baseline_growth`) | Score / diff | Baseline + JUnit | Score budgets | Crawl compare |
+| **Hosting trailing-slash vs. canonical loop (`wrangler.jsonc`/`vercel.json`)** | **Yes (pre-deploy)** | Crawl-only | Crawl-only | No | Crawl-only |
+| **Template-clustered CSS / header / footer / dark-mode drift** | **Yes** | Partial | Partial | No | Custom extraction |
+| **Core Web Vitals & CrUX field data** | Experimental `perf` (local Chrome) | Pro cloud | Basic | **Best-in-class (Lighthouse + CrUX)** | Via PSI API |
+| **AI Coding Agent MCP** | **Built-in offline stdio (`beetle mcp`)** | Hosted & local MCP | Markdown / `llms.txt` | **`unlighthouse-mcp` (26 tools)** | **Paid MCP (v24/v25, DB mode)** |
+| **GitHub Action PR comments + SARIF** | **Yes (`action.yml`)** | CLI / CI | CLI / JUnit | CI / PR budgets | No |
+
+*Note: Beetle's `visual` and `perf` commands are **experimental** and require a local Chrome/Chromium binary (no Node.js or Playwright required). Keep hard CI merge gates on the deterministic static engine (`beetle fast` / `beetle gate`).*
 
 ## 5-Line GitHub Actions Gate
 
 ```yaml
-- uses: jaindeepak100/beetle@v0.5.2
+- uses: jaindeepak100/beetle@v0.6.0
   with:
     dir: ./public
     base-url: https://yoursite.com
     pr-comment: "true"
 ```
+
+See [`../bench/README.md`](../bench/README.md) to reproduce the 1,500-route benchmark and contradiction fixture locally.

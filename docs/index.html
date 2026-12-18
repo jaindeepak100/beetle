@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Beetle — Catch Broken Websites Before You Ship (MIT · Rust)</title>
-  <meta name="description" content="Fast MIT Rust CLI that catches broken links, cross-page contradictions, CSS/dark-mode drift, dead buttons, and mobile Core Web Vitals before deploy." />
-  <meta property="og:title" content="Beetle — Catch Broken Websites Before You Ship" />
-  <meta property="og:description" content="Scan 2,500+ pages in under a second for broken links, cross-page contradictions, design drift, dead buttons, and Core Web Vitals. Free MIT Rust binary." />
+  <title>Beetle — Static-Build Semantic Integrity &amp; CI Gate (MIT · Rust)</title>
+  <meta name="description" content="Fast MIT Rust CLI (~6.4 MB) that builds a SiteGraph before deploy to catch cross-route contradictions, hosting canonical loops, template drift, and broken internal links." />
+  <meta property="og:title" content="Beetle — Static-Build Semantic Integrity &amp; CI Gate" />
+  <meta property="og:description" content="Deterministic pre-deploy SiteGraph diffing in Rust (~120ms for 1,500 routes). Catches cross-page contradictions, canonical loops, and template drift with 6-state CI gates and offline MCP." />
   <meta property="og:image" content="https://jaindeepak100.github.io/beetle/social-preview.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="canonical" href="https://jaindeepak100.github.io/beetle/" />
@@ -61,36 +61,37 @@
 </head>
 <body>
   <main class="wrap">
-    <span class="pill">MIT Open Source · v0.6.0 · Single Rust Binary</span>
-    <h1><span>Beetle</span> — Catch broken websites before you ship.</h1>
-    <p class="lead">Point Beetle at your build folder or live URL. In under a second, it finds broken links, pages that contradict each other, stale CSS versions, missing dark mode, empty tables, dead buttons, and slow mobile Core Web Vitals — with zero Node.js and zero Playwright.</p>
+    <span class="pill">MIT Open Source · v0.6.0 · ~6.4 MB Rust Binary</span>
+    <h1><span>Beetle</span> — Static-build semantic integrity &amp; CI gate.</h1>
+    <p class="lead">Point Beetle at your build folder before deploy. In ~120ms across 1,500 routes, it builds a deterministic SiteGraph to catch scoped cross-route contradictions, hosting canonical loops, template drift, and broken internal links — built to complement Lychee and Unlighthouse.</p>
 
     <div class="cta">
       <a class="btn primary" href="https://github.com/jaindeepak100/beetle">View on GitHub</a>
-      <a class="btn secondary" href="https://github.com/jaindeepak100/beetle/releases/tag/v0.5.1">Download v0.5.1</a>
+      <a class="btn secondary" href="https://github.com/jaindeepak100/beetle/releases/tag/v0.6.0">Download v0.6.0</a>
+      <a class="btn secondary" href="https://github.com/jaindeepak100/beetle/tree/main/bench">Reproducible Benchmark</a>
       <a class="btn secondary" href="./llms.txt">llms.txt</a>
     </div>
 
-    <h2>1. Scan your whole site before deploy</h2>
-    <p class="sub">Beetle reads 2,500+ static pages in under a second and groups repeated errors by template instead of flooding your terminal.</p>
-    <pre><code><span class="c-dim">$</span> beetle fast ./public --base-url https://yoursite.com --format llm
+    <h2>1. Reproducible 1,500-route scan (~120ms, 0 false positives)</h2>
+    <p class="sub">Run <code>./bench/run.sh</code> locally to verify Beetle's speed and cross-route contradiction engine on a 1,500-route fixture.</p>
+    <pre><code><span class="c-dim">$</span> ./bench/run.sh
 
-<span class="c-err">BEETLE status=FAIL</span> routes=2880 duration_ms=844 active=14
+<span class="c-err">BEETLE status=FAIL</span> routes=1500 duration_ms=109 active=8 (P0=3 P1=0 P2=5 P3=0)
 
-<span class="c-err">[P0]</span> broken_internal_link (2)
-  - /blog/launch → /pricing-old (404)
+<span class="c-err">[P0]</span> broken_internal_link (1)
+  - /blog/launch → /pricing-old
 
 <span class="c-err">[P0]</span> cross_route_fact_contradiction (1)
-  - Pro Plan is "$19" on /pricing vs "$29" on /faq
+  - /faq: Conflicting price for product:products-pro: 29.0 USD vs 19.0 USD
 
-<span class="c-warn">[P1]</span> empty_ssr_table (1)
-  - /leaderboard has an empty &lt;tbody&gt; (0 rows rendered)
+<span class="c-err">[P0]</span> redirect_canonical_loop (1)
+  - Trailing-slash conflict on 3 routes (wrangler.jsonc drop-trailing-slash)
 
-<span class="c-warn">[P2]</span> asset_version_drift (6) &amp; theme_toggle_parity (4)
-  - /legacy-page loads /core.css?v=1 (latest is ?v=4) and omits dark mode</code></pre>
+<span class="c-warn">[P2]</span> asset_version_drift (5)
+  - /docs/page-0001 .. /docs/page-0005 load /core.css?v=1 (latest is ?v=4)</code></pre>
 
-    <h2>2. Measure real mobile speed (no Lighthouse / Node.js)</h2>
-    <p class="sub">Beetle talks directly to Chrome from Rust and prints TTFB, FCP, LCP, CLS, payload size, and render-blocking flags.</p>
+    <h2>2. Experimental browser checks (requires local Chrome/Chromium)</h2>
+    <p class="sub">Optional native Rust CDP checks (no Node.js or Playwright install; local Chrome/Chromium required). Keep hard CI gates on <code>beetle fast</code> / <code>beetle gate</code>.</p>
     <pre><code><span class="c-dim">$</span> beetle perf --throttle-4g https://yoursite.com/ https://yoursite.com/pricing
 
 Path      | Score  |  TTFB |    FCP |    LCP |   CLS |   Size | Flags
@@ -100,25 +101,24 @@ Path      | Score  |  TTFB |    FCP |    LCP |   CLS |   Size | Flags
 
     <h2>What Beetle Catches</h2>
     <div class="grid">
-      <div class="card"><h3>Broken Links &amp; Empty Pages</h3><p>404s, broken #anchors, missing images, empty tables, and soft-404s across your whole build.</p></div>
-      <div class="card"><h3>Contradictory Facts</h3><p>Spots when two pages show different prices, dates, or stats for the same product or entity.</p></div>
-      <div class="card"><h3>Design &amp; Asset Drift</h3><p>Flags stale CSS versions, pages missing dark mode, raw Unicode tofu icons, and bloated &gt;512 KB SVGs.</p></div>
-      <div class="card"><h3>Real Browser UI &amp; Speed</h3><p>Dead buttons, layout shift (CLS), mobile overflow, and Core Web Vitals via native Rust Chrome CDP.</p></div>
+      <div class="card"><h3>Scoped Contradictions</h3><p>Hydrates JSON-LD, data/*.json, and /llms.txt while respecting currency, locale, and unit scopes to catch conflicting facts across routes.</p></div>
+      <div class="card"><h3>Non-Flaky CI Gates</h3><p>6-state baseline diff, non-suppressible <code>[[invariants]]</code>, <code>max_baseline_growth</code> guards, SARIF/JUnit, and PR comments.</p></div>
+      <div class="card"><h3>Template &amp; Hosting Drift</h3><p>Flags <code>wrangler.jsonc</code>/<code>vercel.json</code> canonical loops, stale CSS versions, divergent headers/footers, and missing dark-mode toggles.</p></div>
+      <div class="card"><h3>Offline Agent MCP</h3><p>Built-in stdio <code>beetle mcp</code> server, compact <code>--format llm</code> output, and <code>SKILL.md</code> for Claude Code, Cursor, and Windsurf.</p></div>
     </div>
 
-    <h2>How Beetle Compares</h2>
+    <h2>How Beetle Fits the 2026 Landscape</h2>
     <table>
       <thead>
-        <tr><th>What you need</th><th>Beetle v0.6.0</th><th>Lighthouse</th><th>Screaming Frog</th><th>Link Checkers</th></tr>
+        <tr><th>Tool</th><th>Stack</th><th>MCP / Agent UX</th><th>Primary Lane</th></tr>
       </thead>
       <tbody>
-        <tr><td>2,500+ pages before deploy</td><td><strong>&lt; 1 second</strong></td><td>Minutes</td><td>Minutes</td><td>2–5s (links only)</td></tr>
-        <tr><td>Cross-page contradictions</td><td><strong>Yes</strong></td><td>No</td><td>No</td><td>No</td></tr>
-        <tr><td>CSS / dark-mode / empty-table drift</td><td><strong>Yes</strong></td><td>No</td><td>No</td><td>No</td></tr>
-        <tr><td>Mobile Core Web Vitals</td><td><strong>Yes (zero Node)</strong></td><td>Yes (Node)</td><td>No</td><td>No</td></tr>
-        <tr><td>Dead buttons, WCAG AA &amp; mobile overflow</td><td><strong>Yes (zero Playwright)</strong></td><td>Partial (Node)</td><td>No</td><td>No</td></tr>
-        <tr><td>Trailing-slash / canonical loops &amp; header drift</td><td><strong>Yes</strong></td><td>No</td><td>Crawl-only</td><td>No</td></tr>
-        <tr><td>Price &amp; license</td><td><strong>Free (MIT)</strong></td><td>Free</td><td>Paid ($259/yr)</td><td>Free</td></tr>
+        <tr><td><strong>Beetle v0.6.0</strong></td><td>Rust (~6.4 MB, MIT)</td><td>Built-in offline stdio MCP</td><td><strong>Pre-deploy SiteGraph semantic integrity &amp; 6-state invariant CI gates</strong></td></tr>
+        <tr><td><strong>squirrelscan</strong></td><td>TS/binary (MIT / Pro)</td><td>Hosted &amp; local MCP</td><td>380+ rules, leaked secrets, JSON-LD entity map</td></tr>
+        <tr><td><strong>SiteOne Crawler</strong></td><td>Rust (MIT)</td><td>Markdown / llms.txt</td><td>All-in-one live crawler, CI gate, offline clone</td></tr>
+        <tr><td><strong>Unlighthouse</strong></td><td>Node + Rust <code>riplh</code> (MIT)</td><td><code>unlighthouse-mcp</code> (26 tools)</td><td>Whole-site Lighthouse + CrUX field data (complement)</td></tr>
+        <tr><td><strong>Lychee</strong></td><td>Rust (MIT/Apache-2.0)</td><td>CLI / JSON / Markdown</td><td>Fast external &amp; internal link checker (complement)</td></tr>
+        <tr><td><strong>Screaming Frog</strong></td><td>Desktop (£199/yr)</td><td>Paid MCP (v24/v25, DB mode)</td><td>Deep desktop technical SEO crawler &amp; log analysis</td></tr>
       </tbody>
     </table>
 

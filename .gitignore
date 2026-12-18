@@ -5,3 +5,4 @@ dist-tests/
 .beetle-cache/
 *.log
 .DS_Store
+bench/fixture-*/
