@@ -6,7 +6,7 @@ Beetle is designed as the **deterministic pre-deploy complement** to [Lychee](ht
 
 ## 2026 Feature & Positioning Comparison
 
-| Capability | **Beetle v0.6.2 (MIT, Rust)** | **squirrelscan (MIT / Pro)** | **SiteOne Crawler (MIT, Rust)** | **Unlighthouse (MIT, Node + `riplh`)** | **Screaming Frog (Paid)** |
+| Capability | **Beetle v0.6.3 (MIT, Rust)** | **squirrelscan (MIT / Pro)** | **SiteOne Crawler (MIT, Rust)** | **Unlighthouse (MIT, Node + `riplh`)** | **Screaming Frog (Paid)** |
 |---|---|---|---|---|---|
 | **Pre-deploy local build scan** | **Yes (~120ms / 1,500 routes)** | Crawl / local | Live crawl | Fast static (`riplh`) + lazy Chrome | Live crawl |
 | **Scoped cross-route contradictions (`SiteGraph`)** | **Yes** (JSON-LD, `data/*.json`, `llms.txt`, currency/locale) | Entity map | No | No | No |
@@ -22,7 +22,7 @@ Beetle is designed as the **deterministic pre-deploy complement** to [Lychee](ht
 ## 5-Line GitHub Actions Gate
 
 ```yaml
-- uses: jaindeepak100/beetle@v0.6.2
+- uses: jaindeepak100/beetle@v0.6.3
   with:
     dir: ./public
     base-url: https://yoursite.com

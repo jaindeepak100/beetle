@@ -73,8 +73,9 @@ jobs:
       - name: Combine checksums.sha256
         run: |
           cd artifacts
-          cat *.sha256 > checksums.sha256
+          cat *.sha256 > ../checksums.sha256
           rm -f *.sha256
+          mv ../checksums.sha256 checksums.sha256
       - name: Upload binaries and checksums.sha256 to GitHub Release
         uses: softprops/action-gh-release@v2
         with:

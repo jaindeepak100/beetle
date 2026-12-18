@@ -1,6 +1,6 @@
 {
   "name": "beetle-site",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Static-build semantic integrity & CI gate in Rust: SiteGraph scoped cross-route contradiction detection, 6-state invariant baselines, hosting canonical-loop & template drift checks, SARIF/JUnit, and offline MCP server.",
   "author": "Deepak Jain",
   "license": "MIT",
