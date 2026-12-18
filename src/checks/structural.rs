@@ -672,6 +672,82 @@ pub fn check(
             .iter()
             .map(|u| normalize_route_path(u, &graph.base_url))
             .collect();
+
+        // 7-pre-a. Sitemap URL with no page behind it (static mode). These redirect or 404 once
+        // deployed, which Search Console reports as "Page with redirect" / "Not found (404)".
+        if let Some(root) = static_root {
+            for sm_path in &sitemap_paths {
+                let dynamic = config
+                    .dynamic_route_prefixes
+                    .iter()
+                    .any(|pfx| !pfx.is_empty() && sm_path.starts_with(pfx.as_str()));
+                if dynamic || known_paths.contains(sm_path) || static_target_exists(root, sm_path) {
+                    continue;
+                }
+                findings.push(create_finding(
+                    "sitemap_url_missing_page",
+                    Severity::P1,
+                    DetectionMethod::Deterministic,
+                    &format!("sitemap-missing::{sm_path}"),
+                    format!("Sitemap lists {sm_path} but no page exists for it"),
+                    format!(
+                        "{sm_path} is submitted in sitemap XML but there is no built page or static file for it, so it will redirect or 404 when Google crawls it."
+                    ),
+                    vec![Evidence {
+                        route: Some(sm_path.clone()),
+                        selector: Some("sitemap.xml <loc>".to_string()),
+                        excerpt: None,
+                        observed_value: Some(serde_json::json!(sm_path)),
+                        source_type: None,
+                        source_location: None,
+                        observation_id: None,
+                    }],
+                    vec![sm_path.clone()],
+                    vec![],
+                    vec![],
+                    Some("Build the page, remove the URL from the sitemap, or (if it is served by server code) add its prefix to dynamic_route_prefixes and verify with --crawl.".to_string()),
+                    "beetle:structural",
+                ));
+            }
+        }
+
+        // 7-pre-b. Sitemap URL whose own canonical points elsewhere ("Alternate page with proper canonical tag").
+        for route in graph.routes.values() {
+            if !sitemap_paths.contains(&route.path) || is_noindex(route.robots.as_deref()) {
+                continue;
+            }
+            if let Some(canon) = &route.canonical_url {
+                let canon_path = normalize_route_path(canon, &graph.base_url);
+                if canon_path != route.path {
+                    findings.push(create_finding(
+                        "sitemap_url_not_canonical",
+                        Severity::P1,
+                        DetectionMethod::Deterministic,
+                        &format!("sitemap-noncanon::{}", route.id),
+                        format!("Sitemap lists {} but its canonical is {canon_path}", route.path),
+                        format!(
+                            "{} is in sitemap XML but declares <link rel=\"canonical\" href=\"{canon}\">, so Google will treat it as a duplicate and skip it.",
+                            route.path
+                        ),
+                        vec![Evidence {
+                            route: Some(route.path.clone()),
+                            selector: Some("link[rel='canonical']".to_string()),
+                            excerpt: None,
+                            observed_value: Some(serde_json::json!(canon)),
+                            source_type: Some(route.source_type),
+                            source_location: route.source_location.clone(),
+                            observation_id: None,
+                        }],
+                        vec![route.path.clone()],
+                        vec![],
+                        vec![route.template_id.clone()],
+                        Some(format!("List the canonical URL {canon_path} in the sitemap instead of {}.", route.path)),
+                        "beetle:structural",
+                    ));
+                }
+            }
+        }
+
         for route in graph.routes.values() {
             if is_noindex(route.robots.as_deref()) && sitemap_paths.contains(&route.path) {
                 findings.push(create_finding(
@@ -1126,7 +1202,7 @@ pub fn check(
                 }
             }
         }
-        oversized_svgs.sort_by(|a, b| b.0.cmp(&a.0));
+        oversized_svgs.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (size_bytes, rel_path) in oversized_svgs.into_iter().take(25) {
             let kb = size_bytes / 1024;
             findings.push(create_finding(
@@ -1155,7 +1231,7 @@ pub fn check(
             ));
         }
 
-        oversized_rasters.sort_by(|a, b| b.0.cmp(&a.0));
+        oversized_rasters.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (size_bytes, rel_path) in oversized_rasters.into_iter().take(25) {
             let kb = size_bytes / 1024;
             findings.push(create_finding(
@@ -1227,6 +1303,93 @@ pub fn check(
                             "beetle:structural",
                         ));
                     }
+                }
+            }
+        }
+
+        // Hosting trailing-slash redirect vs <link rel="canonical"> parity check (wrangler.jsonc / wrangler.json / vercel.json)
+        if let Some(proj_dir) = root.parent() {
+            let mut expect_trailing_slash: Option<(bool, String)> = None;
+            for cfg_name in ["wrangler.jsonc", "wrangler.json"] {
+                let p = proj_dir.join(cfg_name);
+                if let Ok(raw) = std::fs::read_to_string(&p) {
+                    if raw.contains("\"assets\"") {
+                        if raw.contains("\"drop-trailing-slash\"") {
+                            expect_trailing_slash = Some((false, format!("{cfg_name} (html_handling=drop-trailing-slash)")));
+                        } else if !raw.contains("\"none\"") {
+                            expect_trailing_slash = Some((true, format!("{cfg_name} (default auto-trailing-slash)")));
+                        }
+                    }
+                    break;
+                }
+            }
+            if expect_trailing_slash.is_none() {
+                let vp = proj_dir.join("vercel.json");
+                if let Ok(raw) = std::fs::read_to_string(&vp) {
+                    if raw.contains("\"trailingSlash\": true") || raw.contains("\"trailingSlash\":true") {
+                        expect_trailing_slash = Some((true, "vercel.json (trailingSlash=true)".to_string()));
+                    } else if raw.contains("\"trailingSlash\": false") || raw.contains("\"trailingSlash\":false") {
+                        expect_trailing_slash = Some((false, "vercel.json (trailingSlash=false)".to_string()));
+                    }
+                }
+            }
+
+            if let Some((want_slash, cfg_desc)) = expect_trailing_slash {
+                let mut mismatched: Vec<String> = Vec::new();
+                for r in graph.routes.values() {
+                    if r.path == "/" || r.robots.as_deref().map(|s| s.to_lowercase().contains("noindex")).unwrap_or(false) {
+                        continue;
+                    }
+                    if let Some(canon) = r.canonical_url.as_deref() {
+                        let canon_path = canon.split("://").nth(1).and_then(|s| s.find('/').map(|i| &s[i..])).unwrap_or(canon);
+                        let clean = canon_path.split('?').next().unwrap_or(canon_path);
+                        if clean == "/" || clean.is_empty() {
+                            continue;
+                        }
+                        let has_slash = clean.ends_with('/');
+                        if has_slash != want_slash {
+                            mismatched.push(r.path.clone());
+                        }
+                    }
+                }
+                if mismatched.len() >= 3 {
+                    let sample = mismatched.iter().take(5).cloned().collect::<Vec<_>>();
+                    let fix_hint = if want_slash {
+                        "Set \"html_handling\": \"drop-trailing-slash\" in wrangler.jsonc (or add trailing slashes to all <link rel=\"canonical\"> tags and sitemaps) so served URLs match canonicals with 0 redirects."
+                    } else {
+                        "Remove trailing slashes from <link rel=\"canonical\"> tags so they match the drop-trailing-slash hosting configuration."
+                    };
+                    findings.push(create_finding(
+                        "redirect_canonical_loop",
+                        Severity::P0,
+                        DetectionMethod::Deterministic,
+                        "hosting_trailing_slash_canonical_loop",
+                        format!(
+                            "Trailing-slash redirect vs. canonical conflict on {} routes ({})",
+                            mismatched.len(), cfg_desc
+                        ),
+                        format!(
+                            "Hosting config {} serves URLs {} trailing slashes, while {} indexable routes declare <link rel=\"canonical\"> {} trailing slashes—creating a site-wide 301/canonical loop that causes Search Console exclusions.",
+                            cfg_desc,
+                            if want_slash { "WITH" } else { "WITHOUT" },
+                            mismatched.len(),
+                            if want_slash { "WITHOUT" } else { "WITH" }
+                        ),
+                        vec![Evidence {
+                            route: sample.first().cloned(),
+                            selector: Some("link[rel=\"canonical\"]".to_string()),
+                            excerpt: Some(format!("{} mismatched routes, e.g. {}", mismatched.len(), sample.join(", "))),
+                            observed_value: Some(serde_json::json!({ "hosting_config": cfg_desc, "mismatched_routes": mismatched.len() })),
+                            source_type: Some(SourceType::Build),
+                            source_location: None,
+                            observation_id: None,
+                        }],
+                        sample,
+                        vec![],
+                        vec![],
+                        Some(fix_hint.to_string()),
+                        "beetle:structural",
+                    ));
                 }
             }
         }

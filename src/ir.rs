@@ -82,6 +82,10 @@ pub struct TextFlags {
     pub has_theme_toggle: bool,
     #[serde(default)]
     pub unicode_tofu_icons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_class_sig: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footer_class_sig: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

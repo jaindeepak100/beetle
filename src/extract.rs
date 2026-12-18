@@ -850,7 +850,7 @@ pub fn extract_page_compiled(
             if rows.is_empty() {
                 empty_ssr_tables += 1;
             } else {
-                let mut seen_sigs: BTreeMap<String, String> = BTreeMap::new();
+                let mut seen_sigs: BTreeMap<Vec<String>, String> = BTreeMap::new();
                 for tr in rows {
                     let cells: Vec<String> = tr
                         .select(&SEL_TD)
@@ -858,18 +858,19 @@ pub fn extract_page_compiled(
                         .collect();
                     if cells.len() >= 4 {
                         let label = cells[0].clone();
-                        let numeric_sig = cells[1..].join("|");
+                        // Retain cell boundaries even when values contain delimiters.
+                        let signature = &cells[1..];
                         let non_zero_nums = cells[1..]
                             .iter()
                             .filter(|c| c.chars().any(|ch| ch.is_ascii_digit() && ch != '0'))
                             .count();
                         if non_zero_nums >= 3 {
-                            if let Some(prev_label) = seen_sigs.get(&numeric_sig) {
+                            if let Some(prev_label) = seen_sigs.get(signature) {
                                 if prev_label != &label && duplicate_table_rows.len() < 4 {
-                                    duplicate_table_rows.push(format!("{prev_label} == {label}"));
+                                    duplicate_table_rows.push(format!("{prev_label} and {label}"));
                                 }
                             } else {
-                                seen_sigs.insert(numeric_sig, label);
+                                seen_sigs.insert(signature.to_vec(), label);
                             }
                         }
                     }
@@ -960,6 +961,31 @@ pub fn extract_page_compiled(
         || html_lower_theme.contains("theme-toggle")
         || html_lower_theme.contains("toggletheme")
         || html_lower_theme.contains("themetoggle");
+
+    let extract_landmark_class = |tag: &str| -> Option<String> {
+        let needle = format!("<{tag}");
+        let start = html_lower_theme.find(&needle)?;
+        let rest = &page.html[start..];
+        let end = rest.find('>')?;
+        let open_tag = &rest[..end];
+        let open_low = open_tag.to_lowercase();
+        if let Some(cpos) = open_low.find("class=") {
+            let after = &open_tag[cpos + 6..];
+            let quote = after.chars().next()?;
+            if quote == '"' || quote == '\'' {
+                let inner = &after[1..];
+                if let Some(cend) = inner.find(quote) {
+                    let cls = inner[..cend].split_whitespace().next().unwrap_or("").trim().to_lowercase();
+                    if !cls.is_empty() {
+                        return Some(cls);
+                    }
+                }
+            }
+        }
+        Some(format!("<{tag}:bare>"))
+    };
+    let header_class_sig = extract_landmark_class("header");
+    let footer_class_sig = extract_landmark_class("footer");
     let unicode_tofu_icons: Vec<String> = RE_TOFU_ICON
         .captures_iter(&page.html)
         .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
@@ -1204,6 +1230,8 @@ pub fn extract_page_compiled(
                 zero_currency_leaks,
                 has_theme_toggle,
                 unicode_tofu_icons,
+                header_class_sig,
+                footer_class_sig,
             },
         }],
         ..Default::default()

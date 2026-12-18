@@ -16,6 +16,10 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
     let mut total_with_theme = 0usize;
     let mut homepage_has_theme = false;
     let mut total_indexable = 0usize;
+    let mut header_sig_freq: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut footer_sig_freq: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut homepage_header_sig: Option<&str> = None;
+    let mut homepage_footer_sig: Option<&str> = None;
 
     for r in graph.routes.values() {
         if !r.nav_signature.is_empty() {
@@ -26,6 +30,18 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
         }
         if !is_noindex(r.robots.as_deref()) {
             total_indexable += 1;
+            if let Some(hs) = r.text_flags.header_class_sig.as_deref() {
+                *header_sig_freq.entry(hs).or_insert(0) += 1;
+                if r.path == "/" {
+                    homepage_header_sig = Some(hs);
+                }
+            }
+            if let Some(fs) = r.text_flags.footer_class_sig.as_deref() {
+                *footer_sig_freq.entry(fs).or_insert(0) += 1;
+                if r.path == "/" {
+                    homepage_footer_sig = Some(fs);
+                }
+            }
             if r.text_flags.has_theme_toggle {
                 total_with_theme += 1;
                 if r.path == "/" {
@@ -51,6 +67,26 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
 
     let expect_theme_toggle = total_indexable >= 5
         && (homepage_has_theme || (total_with_theme as f64 / total_indexable as f64) >= 0.40);
+    let canonical_header_sig = if total_indexable >= 5 && header_sig_freq.len() > 1 {
+        homepage_header_sig.or_else(|| {
+            header_sig_freq
+                .iter()
+                .max_by_key(|(_, c)| *c)
+                .map(|(k, _)| *k)
+        })
+    } else {
+        None
+    };
+    let canonical_footer_sig = if total_indexable >= 5 && footer_sig_freq.len() > 1 {
+        homepage_footer_sig.or_else(|| {
+            footer_sig_freq
+                .iter()
+                .max_by_key(|(_, c)| *c)
+                .map(|(k, _)| *k)
+        })
+    } else {
+        None
+    };
 
     // For shared versioned assets (used on >= 5 indexable routes with >= 2 versions), pick target version
     // (highest numeric v=N if all queries are v=<u32>, otherwise most frequent query string).
@@ -307,6 +343,66 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
                 Some("Include the shared theme toggle control and data-theme script in this route's layout.".to_string()),
                 "beetle:template",
             ));
+        }
+
+        if let (Some(exp_hdr), Some(got_hdr)) = (canonical_header_sig, r.text_flags.header_class_sig.as_deref()) {
+            if !noindex && got_hdr != exp_hdr {
+                findings.push(create_finding(
+                    "header_implementation_drift",
+                    Severity::P1,
+                    DetectionMethod::Deterministic,
+                    &format!("header_drift::{}::{}", r.template_id, got_hdr),
+                    format!("Route {} uses divergent <header class=\"{}\"> (expected \"{}\")", r.path, got_hdr, exp_hdr),
+                    format!(
+                        "Homepage/site uses <header class=\"{}\">, but {} renders a separate <header class=\"{}\"> implementation, causing navigation and mobile-height inconsistency.",
+                        exp_hdr, r.path, got_hdr
+                    ),
+                    vec![Evidence {
+                        route: Some(r.path.clone()),
+                        selector: Some("header".to_string()),
+                        excerpt: Some(format!("got={}, expected={}", got_hdr, exp_hdr)),
+                        observed_value: Some(serde_json::json!({"header": got_hdr, "expected": exp_hdr})),
+                        source_type: Some(r.source_type),
+                        source_location: r.source_location.clone(),
+                        observation_id: None,
+                    }],
+                    vec![r.path.clone()],
+                    vec![],
+                    vec![r.template_id.clone()],
+                    Some(format!("Replace <header class=\"{}\"> with the site's shared <header class=\"{}\"> component.", got_hdr, exp_hdr)),
+                    "beetle:template",
+                ));
+            }
+        }
+
+        if let (Some(exp_ft), Some(got_ft)) = (canonical_footer_sig, r.text_flags.footer_class_sig.as_deref()) {
+            if !noindex && got_ft != exp_ft {
+                findings.push(create_finding(
+                    "footer_implementation_drift",
+                    Severity::P2,
+                    DetectionMethod::Deterministic,
+                    &format!("footer_drift::{}::{}", r.template_id, got_ft),
+                    format!("Route {} uses divergent <footer class=\"{}\"> (expected \"{}\")", r.path, got_ft, exp_ft),
+                    format!(
+                        "Homepage/site uses <footer class=\"{}\">, but {} renders a separate <footer class=\"{}\"> layout.",
+                        exp_ft, r.path, got_ft
+                    ),
+                    vec![Evidence {
+                        route: Some(r.path.clone()),
+                        selector: Some("footer".to_string()),
+                        excerpt: Some(format!("got={}, expected={}", got_ft, exp_ft)),
+                        observed_value: Some(serde_json::json!({"footer": got_ft, "expected": exp_ft})),
+                        source_type: Some(r.source_type),
+                        source_location: r.source_location.clone(),
+                        observation_id: None,
+                    }],
+                    vec![r.path.clone()],
+                    vec![],
+                    vec![r.template_id.clone()],
+                    Some(format!("Replace <footer class=\"{}\"> with the site's shared <footer class=\"{}\"> component.", got_ft, exp_ft)),
+                    "beetle:template",
+                ));
+            }
         }
 
         if !noindex {
@@ -735,8 +831,8 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
                 Severity::P2,
                 DetectionMethod::Deterministic,
                 &format!("{}::dup-table-rows", r.id),
-                format!("Identical duplicate data rows ({}) on {}", f.duplicate_table_rows.join(", "), r.path),
-                format!("Table on {} contains rows with different labels but 100% identical numeric columns: {}.", r.path, f.duplicate_table_rows.join(", ")),
+                format!("Matching values after the first column ({}) on {}", f.duplicate_table_rows.join(", "), r.path),
+                format!("Table on {} has matching cells after the first column for {}. Different identifiers may represent distinct records.", r.path, f.duplicate_table_rows.join(", ")),
                 vec![Evidence {
                     route: Some(r.path.clone()),
                     selector: Some("table > tbody > tr".to_string()),
@@ -749,7 +845,7 @@ pub fn check(graph: &SiteGraph) -> Vec<Finding> {
                 vec![r.path.clone()],
                 vec![],
                 vec![r.template_id.clone()],
-                Some("Suppress duplicate/aliased breakdown rows when their underlying dataset is identical.".to_string()),
+                Some("Compare source identifiers and aggregation keys before merging or removing rows.".to_string()),
                 "beetle:template",
             ));
         }

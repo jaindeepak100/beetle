@@ -21,6 +21,10 @@ inputs:
     description: "Optional path to write SARIF 2.1.0 report"
     required: false
     default: ""
+  pr-comment:
+    description: "Post Beetle Markdown summary to GitHub Step Summary and PR comment (requires pull-requests: write)"
+    required: false
+    default: "false"
 
 runs:
   using: "composite"
@@ -59,10 +63,19 @@ runs:
         BEETLE_DIR: ${{ inputs.dir }}
         BEETLE_BASE_URL: ${{ inputs.base-url }}
         BEETLE_SARIF_OUTPUT: ${{ inputs.sarif-output }}
+        BEETLE_PR_COMMENT: ${{ inputs.pr-comment }}
       run: |
         set -euo pipefail
-        if [[ -n "$BEETLE_SARIF_OUTPUT" ]]; then
-          /tmp/beetle gate "$BEETLE_DIR" --base-url "$BEETLE_BASE_URL" --sarif > "$BEETLE_SARIF_OUTPUT"
-        else
-          /tmp/beetle gate "$BEETLE_DIR" --base-url "$BEETLE_BASE_URL"
+        STATUS=0
+        /tmp/beetle gate "$BEETLE_DIR" --base-url "$BEETLE_BASE_URL" --format md > /tmp/beetle-report.md || STATUS=$?
+        cat /tmp/beetle-report.md
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          head -n 120 /tmp/beetle-report.md >> "$GITHUB_STEP_SUMMARY"
         fi
+        if [[ -n "$BEETLE_SARIF_OUTPUT" ]]; then
+          /tmp/beetle gate "$BEETLE_DIR" --base-url "$BEETLE_BASE_URL" --sarif > "$BEETLE_SARIF_OUTPUT" || true
+        fi
+        if [[ "$BEETLE_PR_COMMENT" == "true" && -n "${GITHUB_HEAD_REF:-}" ]] && command -v gh >/dev/null 2>&1; then
+          gh pr comment --body-file /tmp/beetle-report.md --edit-last || gh pr comment --body-file /tmp/beetle-report.md || true
+        fi
+        exit "$STATUS"
