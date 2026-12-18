@@ -66,7 +66,7 @@ Keep your hard CI merge gates on the deterministic static engine (`beetle fast` 
 
 | Tool | Stack & License | MCP / Agent UX | Core Strength | Where Beetle Differs |
 |---|---|---|---|---|
-| **Beetle (v0.6.1)** | Rust single binary (~6.4 MB) · MIT | Built-in offline stdio (`beetle mcp`), `--format llm`, `SKILL.md` | **Pre-deploy SiteGraph semantic integrity**, scoped cross-route contradictions, 6-state invariant CI gates, hosting canonical-loop & template drift | Narrower than full crawlers; focused on deterministic pre-deploy graph diffing |
+| **Beetle (v0.6.2)** | Rust single binary (~6.4 MB) · MIT | Built-in offline stdio (`beetle mcp`), `--format llm`, `SKILL.md` | **Pre-deploy SiteGraph semantic integrity**, scoped cross-route contradictions, 6-state invariant CI gates, hosting canonical-loop & template drift | Narrower than full crawlers; focused on deterministic pre-deploy graph diffing |
 | **squirrelscan** | TypeScript/binary · MIT CLI (Pro $19/mo) | Hosted & local MCP, skills, `--llm` | Broad 380+ rule site auditor, leaked secrets, JSON-LD entity map, cloud rendering (Pro) | Beetle focuses on scoped cross-route fact comparability, non-suppressible invariants & 6-state baseline diffs |
 | **SiteOne Crawler** | Rust binary (+ optional GUI) · MIT | Markdown/`llms.txt` export, optional BYO-LLM | All-in-one Rust crawler (SEO/security/a11y/perf), CI gate, CDP screenshots, offline clone | Beetle targets local static-build semantic contradictions & hosting-config canonical checks rather than live crawling |
 | **Unlighthouse** | Node.js + Rust (`riplh`) · MIT | `unlighthouse-mcp` (26 tools) + SQLite SQL | Whole-site Lighthouse + CrUX field data, lazy Chrome escalation, PR score budgets | **Complement:** use Unlighthouse for CWV/CrUX; Beetle for pre-deploy semantic & template integrity |
@@ -78,7 +78,7 @@ Keep your hard CI merge gates on the deterministic static engine (`beetle fast` 
 ## Install & Run
 
 ### 1. Download a prebuilt binary (macOS / Linux / Windows)
-Grab the latest release archive from [GitHub Releases (`v0.6.1`)](https://github.com/jaindeepak100/beetle/releases).
+Grab the latest release archive from [GitHub Releases (`v0.6.2`)](https://github.com/jaindeepak100/beetle/releases).
 
 ### 2. Or build from source via Cargo
 ```bash
@@ -100,7 +100,7 @@ beetle mcp
 
 ### 4. GitHub Actions (with PR comments & SARIF)
 ```yaml
-- uses: jaindeepak100/beetle@v0.6.1
+- uses: jaindeepak100/beetle@v0.6.2
   with:
     dir: ./public
     base-url: https://yoursite.com
